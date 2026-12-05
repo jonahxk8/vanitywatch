@@ -46,6 +46,21 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def _format_minutes(minutes):
+    """Short human form for an interval in minutes: 30m, 2h, 1d."""
+    try:
+        minutes = float(minutes)
+    except (TypeError, ValueError):
+        return "?"
+    if minutes < 60:
+        return f"{int(minutes)}m"
+    if minutes < 1440:
+        hours = minutes / 60
+        return f"{int(hours)}h" if hours == int(hours) else f"{hours:g}h"
+    days = minutes / 1440
+    return f"{int(days)}d" if days == int(days) else f"{days:g}d"
+
+
 def make_embed(title, description="", colour=BRONZE, requested_by=None):
     """One embed, Sable style: lowercase title, timestamp, footer."""
     embed = discord.Embed(
@@ -140,12 +155,16 @@ class PagedView(discord.ui.View):
 
 
 def build_live_board(available, watchlist, last_updated, next_scan,
-                     requested_by=None):
+                     requested_by=None, watch_interval_minutes=None,
+                     next_watch_at=None):
     """The live board embed: edited in place on every scan cycle.
 
     available: list of {"word", "brand_score"} found available.
     watchlist: {code: {"status": ...}}.
     last_updated / next_scan: unix timestamps (int) or None.
+    watch_interval_minutes: current watchlist re-check interval,
+        shown so the setting is visible on the board (v2.5).
+    next_watch_at: unix timestamp of the next watchlist re-check.
     Returns a single embed.
     """
     lines = []
@@ -168,6 +187,11 @@ def build_live_board(available, watchlist, last_updated, next_scan,
         lines.append(f"last updated <t:{int(last_updated)}:R>")
     if next_scan:
         lines.append(f"next scan <t:{int(next_scan)}:R>")
+    if watch_interval_minutes:
+        lines.append(
+            f"watchlist re-check every {_format_minutes(watch_interval_minutes)}")
+    if next_watch_at:
+        lines.append(f"next watchlist scan <t:{int(next_watch_at)}:R>")
     lines.append(CLAIM_LINE)
     return make_embed("live board", "\n".join(lines), colour=BRONZE,
                       requested_by=requested_by)

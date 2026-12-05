@@ -1,4 +1,4 @@
-# vanitywatch v2.4 — discord vanity tracker
+# vanitywatch v2.5 — discord vanity tracker
 
 vanitywatch checks if a server vanity looks taken or available,
 finds cool 4-6 letter words, and tells you when a code you are
@@ -19,6 +19,31 @@ how it checks: the public invite lookup,
 
 **license:** apache license 2.0 — see `LICENSE`. every source file
 carries the apache header (`Copyright 2026 jonahxk8`).
+
+---
+
+## what is new in v2.5
+
+- **set your own scan times.** `!vanity setscan 30m` sets the
+  watchlist re-check to every 30 minutes. `!vanity setscan 2h`,
+  `!vanity setscan 1d`, `!vanity setscan 15m`, or a plain number
+  of hours (`!vanity setscan 2`) all work. `!vanity setscan
+  trending 2h` sets the trending scan the same way.
+  watchlist minimum is 15 minutes, trending minimum is 30
+  minutes, maximum is 7 days for both. the setting is saved in
+  the database, so it survives restarts and redeploys, and it
+  takes effect right away — no redeploy needed.
+- **`!vanity schedule`.** shows the current watchlist and
+  trending intervals, when the next scans run, watchlist size,
+  and how each interval was set (command, env var, or default).
+- **short words.** `!vanity short` checks 2-3 letter codes
+  live, available first. 374 real / pronounceable short words
+  (ax, ox, ace, zen, neo, rex, max, jay, kai, lux, sky, ice).
+  2-3 letter vanities are rare and mostly taken — the bot says
+  so plainly. same limits as everything else: max 60 per run,
+  1 check per ~2s, 24h dedup + rotation.
+- **live board shows the interval.** the board now lists the
+  watchlist re-check time and the next watchlist scan.
 
 ---
 
@@ -53,16 +78,21 @@ carries the apache header (`Copyright 2026 jonahxk8`).
 | `!vanity check <code>` | check one code right now |
 | `!vanity trending [limit]` | trending cool words, checked live |
 | `!vanity cool [limit]` | cool 4-6 letter words, checked live |
+| `!vanity short [limit]` | short 2-3 letter words, checked live |
 | `!vanity watch <code>` | watch a code (max 25) |
 | `!vanity unwatch <code>` | stop watching a code |
 | `!vanity list` | your watchlist |
+| `!vanity setscan <time>` | watchlist scan time, e.g. `30m`, `2h`, `1d` |
+| `!vanity setscan trending <time>` | trending scan time, e.g. `2h` |
+| `!vanity schedule` | current scan times + next scans |
 | `!vanity setup #channel` | alert channel + live board |
 | `!vanity live` | post the live board here |
 | `!vanity stats` | checks, finds, last scan |
 | `!vanity help` | this list, one page |
 
 slash equivalents: `/vanity check`, `/vanity trending`,
-`/vanity cool`, `/vanity watch`, `/vanity unwatch`, `/vanity list`,
+`/vanity cool`, `/vanity short`, `/vanity watch`, `/vanity unwatch`,
+`/vanity list`, `/vanity setscan`, `/vanity schedule`,
 `/vanity setup`, `/vanity live`, `/vanity stats`, `/vanity help`.
 
 examples:
@@ -72,14 +102,50 @@ examples:
 !vanity cool 30
 !vanity trending
 !vanity trending 10
+!vanity short
+!vanity short 30
 !vanity check aura
 !vanity watch aura
+!vanity setscan 30m
+!vanity setscan 2h
+!vanity setscan 15m
+!vanity setscan trending 2h
+!vanity schedule
 !vanity setup #alerts
 !vanity live
 ```
 
 codes are lowercase, 2-32 chars, letters / numbers / `-` / `_`
 only. trending and cool only ever return 4-6 letter words.
+`!vanity short` only ever returns 2-3 letter words. a manual
+`!vanity check <code>` works for any code, including 2-3 letters.
+
+## scan times — set them yourself
+
+the watchlist and trending scans run on a schedule. change it
+any time, from discord, no redeploy:
+
+```
+!vanity setscan 30m        watchlist every 30 minutes
+!vanity setscan 2h         watchlist every 2 hours
+!vanity setscan 1d         watchlist every day
+!vanity setscan 2          watchlist every 2 hours (plain = hours)
+!vanity setscan 1h 30m     watchlist every 1 hour 30 minutes
+!vanity setscan trending 2h   trending every 2 hours
+!vanity schedule           show current times + next scans
+```
+
+limits: watchlist minimum 15 minutes, trending minimum 30
+minutes, maximum 7 days for both. the floor exists because a
+full watchlist check takes about 50 seconds at 1 check per 2
+seconds, and discord rate-limits faster scanning.
+
+the setting is saved in `data/vanity.db` (the sqlite store).
+it survives restarts, and redeploys too when the railway volume
+is mounted at `/data` with `DATA_DIR=/data`. if nothing was ever
+set in discord, the bot falls back to the `SCAN_HOURS` /
+`TRENDING_HOURS` variables, then to the defaults (watchlist 6h,
+trending 1h).
 
 ## the live board
 
@@ -88,14 +154,17 @@ message in that channel and edits it in place on every scan:
 
 - available cool words right now
 - your watchlist and each code's last known status
-- last updated, next scan
+- last updated, next scan, watchlist re-check time,
+  next watchlist scan
 
 it also posts a short alert in the same channel the moment a
 watched code flips to available. the board updates with it.
 
 scans run on a schedule: trending every 1 hour
 (`TRENDING_HOURS`), watchlist every 6 hours (`SCAN_HOURS`).
-both are variables you can change. the trending scan also
+both are variables you can change — or set them from discord
+with `!vanity setscan` (see "scan times" above), which wins
+over the variables. the trending scan also
 re-checks your watchlist, so a flip is caught within the hour.
 
 ## the cool list
@@ -108,14 +177,16 @@ short) — no hype boost.
 
 ## how the background checks work
 
-every 6 hours (`SCAN_HOURS`) the bot re-checks your watchlist
+every 6 hours by default (`SCAN_HOURS`, or whatever you set
+with `!vanity setscan`) the bot re-checks your watchlist
 only. if a watched code flips from taken to available, it posts
 in your alert channel:
 
 > `aura` is available now.
 > server settings > vanity url
 
-every 1 hour (`TRENDING_HOURS`) it runs a trending scan — top 20
+every 1 hour by default (`TRENDING_HOURS`, or whatever you set
+with `!vanity setscan trending ...`) it runs a trending scan — top 20
 trending cool words, checked live — and updates the live board
 with anything newly available.
 
@@ -130,8 +201,8 @@ not do it for you — that is the whole point.
 | `embeds.py` | embed style + paged view + live board builder |
 | `checker.py` | invite lookup, 200 / 404 / 429 handling, rate limiter |
 | `trending.py` | trending engine, 4-6 letters only |
-| `scoring.py` | cool score, 0-100 |
-| `dictionary.py` | the 547-word cool list |
+| `scoring.py` | cool score + short score, 0-100 |
+| `dictionary.py` | the 547-word cool list + 374-word short list |
 | `data.py` | sqlite store + 24h dedup |
 | `data/vanity.db` | created on first run — watchlist + history live here |
 | `test_vanitywatch.py` | offline tests (mocked http, no live discord calls) |
@@ -144,19 +215,21 @@ not do it for you — that is the whole point.
 
 ## tests
 
-58 offline tests, all passing:
+95 offline tests, all passing:
 
 ```
 python test_vanitywatch.py
 ```
 
 they cover: cool list (400+ words, 4-6 letters, no dupes, no
-tripled letters, no corny words), trending extraction (4-6 only),
-cool scoring, checker mapping (200 = taken, 404 = available,
-429 = rate-limited), rate limiter + cache, paged view
+tripled letters, no corny words), short list (300+ words, 2-3
+letters, same rules), duration parsing, scan interval limits
++ persistence + schedule output, trending extraction (4-6 only),
+cool + short scoring, checker mapping (200 = taken, 404 =
+available, 429 = rate-limited), rate limiter + cache, paged view
 (25 items = 3 pages of 10/10/5), live board build, dedup
 (skip words checked in the last 24h), rotation, and the exact
-core command list (10 commands, no removed ones).
+core command list (13 commands, no removed ones).
 
 ---
 
@@ -199,14 +272,17 @@ do it in this order: discord first, then github, then railway.
    (`worker: python bot.py`). no port needed.
 3. tap the service → **variables** → add:
    - `DISCORD_TOKEN` = the token from step 1
-   - `SCAN_HOURS` = `6` (optional)
-   - `TRENDING_HOURS` = `1` (optional)
+   - `SCAN_HOURS` = `6` (optional — fallback only, `!vanity
+     setscan` wins over it)
+   - `TRENDING_HOURS` = `1` (optional — fallback only)
    - `DATA_DIR` = `data` (optional; set to `/data` if you add a
      railway volume so `vanity.db` survives redeploys)
 4. **deploy.** check the logs: you should see
-   `vanitywatch v2.4 is online as vanitywatch#...`.
+   `vanitywatch v2.5 is online as vanitywatch#...`.
 5. in your server, try `!vanity cool` and `/vanity stats`.
 6. run `!vanity setup #alerts` to get the live board.
+7. set your scan times: `!vanity setscan 30m`, then check with
+   `!vanity schedule`.
 
 ### step 4 — claim a code (by hand, when one shows available)
 

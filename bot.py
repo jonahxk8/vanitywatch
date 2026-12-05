@@ -11,9 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""VanityWatch v2.4 — Discord vanity availability TRACKER. Not a sniper.
+"""VanityWatch v2.5 — Discord vanity availability TRACKER. Not a sniper.
 
 Cool, nonchalant 4, 5 and 6 letter words only. Nothing else.
+Plus short 2-3 letter words on demand (`!vanity short`).
 No hype, no emojis, no corny words. Clean, minimal, lowercase.
 
 What it does:
@@ -25,6 +26,9 @@ What it does:
 - Watches up to 25 codes and alerts you when one flips to available.
 - Keeps one live board message in your alert channel and edits it
   in place on every scan, instead of spamming new messages.
+- Lets you set the scan times yourself: `!vanity setscan 30m`
+  (watchlist) and `!vanity setscan trending 2h` — saved in the
+  database, so they survive restarts and redeploys.
 
 What it NEVER does:
 - No auto-claim, no auto-sniping, no setting a vanity URL.
@@ -40,12 +44,13 @@ import asyncio
 import datetime
 import json
 import os
+import re
 import time
 
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands, tasks
+from discord.ext import commands
 
 from checker import (
     AVAILABLE,
@@ -62,7 +67,14 @@ from checker import (
     validate_code,
 )
 from data import Store
-from dictionary import all_words, count_by_length, count_cool, words_of_length
+from dictionary import (
+    all_words,
+    count_by_length,
+    count_cool,
+    count_short,
+    short_words,
+    words_of_length,
+)
 from embeds import (
     BLACK,
     BRONZE,
@@ -81,6 +93,7 @@ from trending import (
     TrendingEngine,
     filter_recently_checked,
     rank_cool_words,
+    rank_short_words,
     rotate_cool_list,
 )
 
@@ -89,9 +102,19 @@ DATA_DIR = os.environ.get("DATA_DIR", "data")
 SCAN_HOURS = float(os.environ.get("SCAN_HOURS", "6"))
 TRENDING_HOURS = float(os.environ.get("TRENDING_HOURS", "1"))
 
+# Scan interval limits (minutes). A full watchlist check takes
+# ~50 seconds at 1 check per 2s, and discord rate-limits faster
+# scanning — that is why the floor exists.
+WATCH_MIN_MINUTES = 15
+WATCH_MAX_MINUTES = 7 * 24 * 60  # 7 days
+TREND_MIN_MINUTES = 30
+TREND_MAX_MINUTES = 7 * 24 * 60  # 7 days
+DEFAULT_WATCH_MINUTES = 360  # 6h
+DEFAULT_TREND_MINUTES = 60  # 1h
+
 CORE_COMMANDS = [
-    "check", "trending", "cool", "watch", "unwatch", "list",
-    "setup", "live", "stats", "help",
+    "check", "trending", "cool", "short", "watch", "unwatch", "list",
+    "setup", "live", "stats", "help", "setscan", "schedule",
 ]
 
 intents = discord.Intents.default()
@@ -102,6 +125,167 @@ store = Store(DATA_DIR)
 limiter = RateLimiter()
 check_cache = CheckCache()
 engine = TrendingEngine()
+
+
+# --- scan intervals (v2.5: settable from discord) -------------------------
+
+_DURATION_RE = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)")
+_UNIT_MINUTES = {
+    "d": 1440, "day": 1440, "days": 1440,
+    "h": 60, "hr": 60, "hrs": 60, "hour": 60, "hours": 60,
+    "m": 1, "min": 1, "mins": 1, "minute": 1, "minutes": 1,
+    "s": 1 / 60, "sec": 1 / 60, "secs": 1 / 60,
+    "second": 1 / 60, "seconds": 1 / 60,
+}
+
+
+def parse_duration_minutes(text):
+    """Parse a flexible duration into minutes (float), or None.
+
+    Accepts: 15m, 30m, 90m, 1h, 2h, 6h, 24h, 1d, 45min, 2hours,
+    1 h 30 m, 1h30m, and a plain number (treated as hours, so
+    `2` = 2 hours). Case-insensitive. In a compound like `1h 30`,
+    a bare number after a unit means minutes.
+    """
+    if not isinstance(text, str):
+        return None
+    text = text.strip().lower()
+    if not text:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        value = float(text) * 60
+        return value if value > 0 else None
+    pos = 0
+    total = 0.0
+    found = False
+    while pos < len(text):
+        match = _DURATION_RE.match(text, pos)
+        if not match or not match.group(1):
+            return None
+        unit = match.group(2)
+        if not unit:
+            # Bare number inside a compound: minutes (e.g. "1h 30").
+            unit_minutes = 1
+        else:
+            unit_minutes = _UNIT_MINUTES.get(unit)
+            if unit_minutes is None:
+                return None
+        total += float(match.group(1)) * unit_minutes
+        found = True
+        pos = match.end()
+    if not found or total <= 0:
+        return None
+    return total
+
+
+def format_duration(minutes):
+    """Short human form for an interval in minutes: 30m, 2h, 1d."""
+    try:
+        minutes = int(round(float(minutes)))
+    except (TypeError, ValueError):
+        return "?"
+    if minutes < 60:
+        return f"{minutes}m"
+    if minutes < 1440:
+        if minutes % 60 == 0:
+            return f"{minutes // 60}h"
+        return f"{minutes // 60}h {minutes % 60}m"
+    days, rest = divmod(minutes, 1440)
+    if rest == 0:
+        return f"{days}d"
+    return f"{days}d {format_duration(rest)}"
+
+
+def get_watch_interval(store_obj=None):
+    """(minutes, source) for the watchlist re-check interval.
+
+    Priority: value set with `!vanity setscan` (saved in sqlite),
+    then the SCAN_HOURS env var, then the 6h default.
+    """
+    store_obj = store_obj or store
+    raw = store_obj.get_setting("watch_scan_minutes")
+    if raw is not None:
+        try:
+            return int(float(raw)), "command"
+        except (TypeError, ValueError):
+            pass
+    if os.environ.get("SCAN_HOURS") is not None:
+        try:
+            return int(round(float(os.environ["SCAN_HOURS"]) * 60)), "env var"
+        except ValueError:
+            pass
+    return DEFAULT_WATCH_MINUTES, "default"
+
+
+def get_trending_interval(store_obj=None):
+    """(minutes, source) for the trending scan interval.
+
+    Priority: value set with `!vanity setscan trending ...`
+    (saved in sqlite), then the TRENDING_HOURS env var, then
+    the 1h default.
+    """
+    store_obj = store_obj or store
+    raw = store_obj.get_setting("trending_scan_minutes")
+    if raw is not None:
+        try:
+            return int(float(raw)), "command"
+        except (TypeError, ValueError):
+            pass
+    if os.environ.get("TRENDING_HOURS") is not None:
+        try:
+            return int(round(float(os.environ["TRENDING_HOURS"]) * 60)), "env var"
+        except ValueError:
+            pass
+    return DEFAULT_TREND_MINUTES, "default"
+
+
+def validate_interval(minutes, kind):
+    """Check an interval against the limits for `kind`
+    ("watch" or "trending"). Returns (ok, error message)."""
+    if kind == "trending":
+        low, high = TREND_MIN_MINUTES, TREND_MAX_MINUTES
+    else:
+        low, high = WATCH_MIN_MINUTES, WATCH_MAX_MINUTES
+    if minutes < low:
+        return False, (
+            f"too fast — minimum is {format_duration(low)} for "
+            f"{kind} scans. a full watchlist check takes about "
+            "50 seconds at 1 check per 2 seconds, and discord "
+            "rate-limits faster scanning.")
+    if minutes > high:
+        return False, "too slow — maximum is 7d."
+    return True, ""
+
+
+def _set_next_scan(kind):
+    """Schedule the next scan of `kind` from now, using the
+    current interval. Returns the next run as a unix timestamp."""
+    if kind == "watch":
+        minutes, _src = get_watch_interval()
+        key = "next_watch_at"
+    else:
+        minutes, _src = get_trending_interval()
+        key = "next_trending_at"
+    nxt = int(time.time() + minutes * 60)
+    store.set_setting(key, str(nxt))
+    return nxt
+
+
+async def _wait_until_next(kind):
+    """Sleep until the stored next-scan time for `kind`, in short
+    chunks, re-reading the stored time each chunk — so a setscan
+    change takes effect without a restart or redeploy."""
+    key = "next_watch_at" if kind == "watch" else "next_trending_at"
+    while True:
+        raw = store.get_setting(key)
+        try:
+            target = int(raw) if raw else 0
+        except ValueError:
+            target = 0
+        now = int(time.time())
+        if target <= now:
+            return
+        await asyncio.sleep(min(15, target - now))
 
 
 # --- helpers ----------------------------------------------------------------
@@ -205,9 +389,16 @@ async def _update_live_board():
             except ValueError:
                 continue
             next_scan = ts if next_scan is None else min(next_scan, ts)
+    watch_minutes, _src = get_watch_interval()
+    next_watch_raw = store.get_setting("next_watch_at")
+    try:
+        next_watch = int(next_watch_raw) if next_watch_raw else None
+    except ValueError:
+        next_watch = None
     embed = build_live_board(
         _last_available(), store.list_watchlist(),
-        int(last_at) if last_at else None, next_scan)
+        int(last_at) if last_at else None, next_scan,
+        watch_interval_minutes=watch_minutes, next_watch_at=next_watch)
     message = None
     if message_id:
         try:
@@ -260,16 +451,17 @@ async def _check_watchlist(session, alert=True):
 
 @bot.event
 async def on_ready():
-    print(f"vanitywatch v2.4 is online as {bot.user} (tracker only)")
+    print(f"vanitywatch v2.5 is online as {bot.user} (tracker only)")
     try:
         synced = await bot.tree.sync()
         print(f"synced {len(synced)} slash commands")
     except Exception as exc:
         print(f"slash sync failed (prefix commands still work): {exc}")
-    if not watch_scan.is_running():
-        watch_scan.start()
-    if not trending_scan.is_running():
-        trending_scan.start()
+    for kind, loop in (("watch", _watch_loop),
+                       ("trending", _trending_loop)):
+        task = _scan_tasks.get(kind)
+        if task is None or task.done():
+            _scan_tasks[kind] = asyncio.create_task(loop())
 
 
 @bot.event
@@ -283,26 +475,38 @@ async def on_command_error(ctx, error):
         print(f"command error: {error}")
 
 
-@tasks.loop(hours=SCAN_HOURS)
-async def watch_scan():
-    """Re-check the watchlist every SCAN_HOURS (default 6h)."""
-    await bot.wait_until_ready()
-    if not store.list_watchlist():
-        return
-    async with aiohttp.ClientSession(trust_env=True) as session:
-        await _check_watchlist(session, alert=True)
-    store.set_setting("next_watch_at",
-                      str(int(time.time() + SCAN_HOURS * 3600)))
-    await _update_live_board()
+_scan_tasks = {}
 
 
-@tasks.loop(hours=TRENDING_HOURS)
-async def trending_scan():
-    """Auto trending scan every TRENDING_HOURS (default 1h):
-    pull trending cool words, check the top 20, update the live
-    board in place. Also re-checks the watchlist so a flip is
-    caught within the hour, not only every 6 hours."""
-    await bot.wait_until_ready()
+async def _watch_loop():
+    """Re-check the watchlist on the current interval (v2.5: the
+    interval is read fresh every cycle, so setscan takes effect
+    without a restart)."""
+    while True:
+        await _wait_until_next("watch")
+        await bot.wait_until_ready()
+        if store.list_watchlist():
+            async with aiohttp.ClientSession(trust_env=True) as session:
+                await _check_watchlist(session, alert=True)
+        _set_next_scan("watch")
+        await _update_live_board()
+
+
+async def _trending_loop():
+    """Auto trending scan on the current interval (default 1h).
+    Also re-checks the watchlist so a flip is caught within the
+    hour, not only on the watchlist interval."""
+    while True:
+        await _wait_until_next("trending")
+        await bot.wait_until_ready()
+        await _run_trending_scan()
+        _set_next_scan("trending")
+        await _update_live_board()
+
+
+async def _run_trending_scan():
+    """One automatic trending scan: pull trending cool words,
+    check the top 20, re-check the watchlist, update the board."""
     async with aiohttp.ClientSession(trust_env=True) as session:
         ranked, live = await engine.get_trending(
             session, limit=20, lengths=DEFAULT_LENGTHS)
@@ -311,8 +515,6 @@ async def trending_scan():
     now = int(time.time())
     store.set_setting("last_trending_at", str(now))
     store.set_setting("last_trending_live", "live" if live else "offline")
-    store.set_setting("next_trending_at",
-                      str(int(now + TRENDING_HOURS * 3600)))
     recent = store.recently_checked(hours=24)
     codes, _seen = filter_recently_checked(
         [item["word"] for item in ranked], recent)
@@ -326,7 +528,6 @@ async def trending_scan():
                  if by_code.get(item["word"]) == AVAILABLE]
     if available:
         _save_last_available(available)
-    await _update_live_board()
 
 
 # --- prefix command group ---------------------------------------------------
@@ -350,16 +551,21 @@ async def vanity_help(ctx):
         "`!vanity check <code>` — check one code\n"
         "`!vanity trending [limit]` — trending cool words, checked live\n"
         "`!vanity cool [limit]` — cool 4-6 letter words, checked live\n"
+        "`!vanity short [limit]` — short 2-3 letter words, checked live\n"
         "`!vanity watch <code>` — watch a code (max 25)\n"
         "`!vanity unwatch <code>` — stop watching a code\n"
         "`!vanity list` — your watchlist\n"
+        "`!vanity setscan <time>` — watchlist scan time, e.g. `30m`\n"
+        "`!vanity setscan trending <time>` — trending scan time\n"
+        "`!vanity schedule` — current scan times + next scans\n"
         "`!vanity setup #channel` — alert channel + live board\n"
         "`!vanity live` — post the live board here\n"
         "`!vanity stats` — checks, finds, last scan\n"
         "\n"
         f"{count_cool()} cool words "
-        f"({counts['4']} x 4, {counts['5']} x 5, {counts['6']} x 6). "
-        "all lowercase, 4-6 letters only.\n"
+        f"({counts['4']} x 4, {counts['5']} x 5, {counts['6']} x 6), "
+        f"{count_short()} short words. "
+        "all lowercase.\n"
         "claim by hand: server settings > vanity url "
         "(level 3 boosted server).",
         colour=BRONZE, requested_by=_requested(ctx)))
@@ -444,8 +650,9 @@ async def vanity_list(ctx):
         return
     lines = [f"`{code}` — {info.get('status', 'unknown')}"
              for code, info in sorted(watchlist.items())]
+    watch_minutes, _src = get_watch_interval()
     lines.append(f"{len(watchlist)}/{MAX_WATCHLIST} watched. "
-                 f"re-checked every {SCAN_HOURS:g}h.")
+                 f"re-checked every {format_duration(watch_minutes)}.")
     await _send_paged(ctx, "watchlist", lines)
 
 
@@ -569,6 +776,147 @@ async def vanity_cool(ctx, limit: int = 20):
     await _run_cool(ctx, limit)
 
 
+async def _run_short(ctx, limit=20):
+    """Shared body for !vanity short — 2-3 letter words only.
+
+    2-3 letter vanities are rare and mostly taken, so the output
+    says so plainly: available first, taken for reference.
+    Same limits as everything else: max 60 per run, 1 check per
+    ~2s, 24h dedup + rotation so repeat runs show new words.
+    """
+    limit = max(1, min(int(limit), MAX_CHECKS_PER_SCAN))
+    words = short_words()
+    try:
+        run_no = int(store.get_setting("short_run_count", "0") or 0) + 1
+    except ValueError:
+        run_no = 1
+    store.set_setting("short_run_count", str(run_no))
+    seed = f"{datetime.date.today().isoformat()}#{run_no}"
+    rotated = rotate_cool_list(words, seed=seed)
+    recent = store.recently_checked(hours=24)
+    fresh, already_seen = filter_recently_checked(rotated, recent)
+    ranked = rank_short_words(fresh, limit=limit)
+    codes = [item["word"] for item in ranked]
+    to_check, skipped = limit_scan(codes)
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        results, rate_limited = await _check_many(session, to_check)
+    by_code = dict(results)
+    available = [item for item in ranked
+                 if by_code.get(item["word"]) == AVAILABLE]
+    taken = [item for item in ranked
+             if by_code.get(item["word"]) == TAKEN]
+    lines = [f"short 2-3 letter words ({len(to_check)} checked, "
+             f"{len(already_seen)} skipped — checked in the last 24h)",
+             "2-3 letter vanities are rare — most are taken, and "
+             "they almost never free up."]
+    if available:
+        lines.append("")
+        lines.append("available")
+        lines += word_lines(available)
+        lines.append("server settings > vanity url")
+        _save_last_available(
+            [{"word": i["word"], "brand_score": i["brand_score"]}
+             for i in available])
+    else:
+        lines.append("")
+        lines.append("nothing available in this batch — run it again "
+                     "for the next batch.")
+    if taken:
+        lines.append("")
+        lines.append("taken")
+        lines += word_lines(taken[:10])
+    if skipped:
+        lines.append(f"skipped {skipped} — max {MAX_CHECKS_PER_SCAN} per run.")
+    if rate_limited:
+        lines.append("stopped early — rate-limited by discord.")
+    colour = GREEN if available else BRONZE
+    await _send_paged(ctx, "short", lines, colour=colour)
+    await _update_live_board()
+
+
+@vanity.command(name="short")
+@commands.cooldown(1, 60, commands.BucketType.guild)
+async def vanity_short(ctx, limit: int = 20):
+    await _run_short(ctx, limit)
+
+
+@vanity.command(name="setscan")
+async def vanity_setscan(ctx, *args):
+    """Set a scan interval from discord. Usage:
+    `!vanity setscan 30m` (watchlist) or
+    `!vanity setscan trending 2h` (trending). Saved in sqlite,
+    takes effect right away, no redeploy needed."""
+    if not args:
+        await ctx.send(
+            "usage: `!vanity setscan <time>` — e.g. `!vanity setscan 30m`.\n"
+            "or `!vanity setscan trending <time>` for trending scans.")
+        return
+    parts = [str(a) for a in args]
+    kind = "watch"
+    if parts[0].lower() in ("trending", "trend"):
+        kind = "trending"
+        parts = parts[1:]
+    if not parts:
+        await ctx.send(
+            "usage: `!vanity setscan trending <time>` — e.g. "
+            "`!vanity setscan trending 2h`.")
+        return
+    raw = " ".join(parts)
+    minutes = parse_duration_minutes(raw)
+    if minutes is None:
+        await ctx.send(embed=make_embed(
+            "setscan",
+            f"could not read `{raw}` — try `30m`, `2h`, `1d`, or a "
+            "plain number of hours like `2`.",
+            colour=RED, requested_by=_requested(ctx)))
+        return
+    minutes = int(round(minutes))
+    ok, error = validate_interval(minutes, kind)
+    if not ok:
+        await ctx.send(embed=make_embed(
+            "setscan", error, colour=YELLOW,
+            requested_by=_requested(ctx)))
+        return
+    key = ("watch_scan_minutes" if kind == "watch"
+           else "trending_scan_minutes")
+    store.set_setting(key, str(minutes))
+    nxt = _set_next_scan(kind)
+    label = "watchlist" if kind == "watch" else "trending"
+    await ctx.send(embed=make_embed(
+        "setscan",
+        f"{label} scan every {format_duration(minutes)}.\n"
+        f"next scan <t:{nxt}:R>.\n"
+        "saved — survives restarts.",
+        colour=GREEN, requested_by=_requested(ctx)))
+    await _update_live_board()
+
+
+@vanity.command(name="schedule")
+async def vanity_schedule(ctx):
+    """Show the current scan times, next scans, and how each
+    interval was set (command, env var, or default)."""
+    watch_minutes, watch_src = get_watch_interval()
+    trend_minutes, trend_src = get_trending_interval()
+    next_watch = store.get_setting("next_watch_at")
+    next_trend = store.get_setting("next_trending_at")
+    lines = [
+        f"watchlist: every {format_duration(watch_minutes)} "
+        f"({watch_src})",
+        f"trending: every {format_duration(trend_minutes)} "
+        f"({trend_src})",
+        "next watchlist scan: "
+        f"{f'<t:{next_watch}:R>' if next_watch else '—'}",
+        "next trending scan: "
+        f"{f'<t:{next_trend}:R>' if next_trend else '—'}",
+        f"watchlist: {store.watchlist_size()}/{MAX_WATCHLIST}",
+        "change it: `!vanity setscan 30m` or "
+        "`!vanity setscan trending 2h`",
+    ]
+    await ctx.send(embed=make_embed(
+        "schedule", "\n".join(lines), colour=BRONZE,
+        requested_by=_requested(ctx)))
+
+
 @vanity.command(name="setup")
 async def vanity_setup(ctx, channel: discord.TextChannel = None):
     if channel is None:
@@ -581,9 +929,17 @@ async def vanity_setup(ctx, channel: discord.TextChannel = None):
         colour=BRONZE, requested_by=_requested(ctx)))
     # Post the live board in the new channel.
     try:
+        watch_minutes, _src = get_watch_interval()
+        next_watch_raw = store.get_setting("next_watch_at")
+        try:
+            next_watch = int(next_watch_raw) if next_watch_raw else None
+        except ValueError:
+            next_watch = None
         embed = build_live_board(
             _last_available(), store.list_watchlist(),
-            None, None, requested_by=_requested(ctx))
+            None, None, requested_by=_requested(ctx),
+            watch_interval_minutes=watch_minutes,
+            next_watch_at=next_watch)
         message = await channel.send(embed=embed)
         store.set_setting("live_board_message_id", str(message.id))
         try:
@@ -671,6 +1027,39 @@ async def slash_cool(interaction: discord.Interaction, limit: int = 20):
     await interaction.response.defer()
     ctx = _slash_ctx(interaction)
     await _run_cool(ctx, limit)
+
+
+@vanity_slash.command(name="short", description="short 2-3 letter words, checked live")
+@app_commands.describe(limit="how many to check (max 60)")
+async def slash_short(interaction: discord.Interaction, limit: int = 20):
+    await interaction.response.defer()
+    ctx = _slash_ctx(interaction)
+    await _run_short(ctx, limit)
+
+
+@vanity_slash.command(name="setscan", description="set a scan interval, e.g. 30m or 2h")
+@app_commands.describe(
+    time="the new interval — e.g. 30m, 2h, 1d, or a plain number of hours",
+    target="which scan to change")
+@app_commands.choices(target=[
+    app_commands.Choice(name="watchlist", value="watch"),
+    app_commands.Choice(name="trending", value="trending"),
+])
+async def slash_setscan(interaction: discord.Interaction, time: str,
+                        target: str = "watch"):
+    await interaction.response.defer()
+    ctx = _slash_ctx(interaction)
+    if target == "trending":
+        await vanity_setscan.callback(ctx, "trending", time)
+    else:
+        await vanity_setscan.callback(ctx, time)
+
+
+@vanity_slash.command(name="schedule", description="current scan times + next scans")
+async def slash_schedule(interaction: discord.Interaction):
+    await interaction.response.defer()
+    ctx = _slash_ctx(interaction)
+    await vanity_schedule.callback(ctx)
 
 
 @vanity_slash.command(name="watch", description="watch a code")

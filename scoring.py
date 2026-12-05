@@ -129,6 +129,44 @@ def brand_score(word):
     return cool_score(word)
 
 
+def short_score(word):
+    """0-100 score for a 2-3 letter word (v2.5 `!vanity short`).
+
+    A short word is good when it is sayable: has a vowel, no
+    consonant pile-up, no q without u, no tripled letters, and
+    3 letters beats 2 (a little more room to be a real word).
+    Known short-list words score higher than random strings.
+    """
+    if not isinstance(word, str):
+        return 0
+    word = word.strip().lower()
+    if len(word) not in (2, 3):
+        return 0
+    if not word.isalpha():
+        return 0
+    if has_tripled_letter(word):
+        return 0
+    score = 50.0
+    score += {2: 0, 3: 8}[len(word)]
+    if any(ch in VOWELS for ch in word):
+        score += 14
+    else:
+        score -= 22
+    if is_pronounceable(word):
+        score += 12
+    else:
+        score -= 22
+    if word.endswith(_GOOD_ENDINGS):
+        score += 6
+    try:
+        from dictionary import SHORT_WORDS
+        if word in SHORT_WORDS:
+            score += 10
+    except Exception:
+        pass
+    return max(0, min(100, int(round(score))))
+
+
 def uniqueness_score(word):
     """0-100: how uncommon a cool word is. Cool-list words score
     higher; 7+ letter words and non-cool words score 0 — v2.4

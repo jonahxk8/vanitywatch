@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Offline tests for VanityWatch v2.4.
+"""Offline tests for VanityWatch v2.5.
 
 Run:  python test_vanitywatch.py
 All tests run offline — HTTP calls are mocked, no live Discord.
@@ -25,6 +25,16 @@ v2.4 focus:
 - live board builds and updates in place.
 - core command list is exactly the simplified set.
 - 7+ letter words never surface in any command output.
+
+v2.5 focus:
+- duration parsing: 15m, 30m, 90m, 1h, 2h, 24h, 1d, 45min,
+  plain number = hours, spaces, uppercase.
+- scan intervals: watch min 15m / max 7d, trending min 30m /
+  max 7d, persistence round-trip, background interval read
+  from settings, schedule output, live board shows interval.
+- short list: 300+ words, all 2-3 letters, no dupes, no
+  tripled letters, no corny words; short command only returns
+  2-3 letter words, dedup + rotation apply.
 """
 
 import asyncio
@@ -57,11 +67,15 @@ from data import Store, add_watch, load, remove_watch, save
 from dictionary import (
     COOL_WORDS,
     CORNY_BLOCKLIST,
+    SHORT_WORDS,
     TRENDING_SEED,
     all_words,
     count_by_length,
     count_cool,
+    count_short,
     is_real_word,
+    is_short_word,
+    short_words,
     words_of_length,
 )
 from embeds import (
@@ -73,7 +87,12 @@ from embeds import (
     make_embed,
     paginate_lines,
 )
-from scoring import brand_score, cool_score, has_tripled_letter
+from scoring import (
+    brand_score,
+    cool_score,
+    has_tripled_letter,
+    short_score,
+)
 from trending import (
     DEFAULT_LENGTHS,
     TrendingEngine,
@@ -82,6 +101,7 @@ from trending import (
     generate_candidates,
     offline_trending,
     rank_cool_words,
+    rank_short_words,
     rotate_cool_list,
     score_trends,
 )
@@ -575,6 +595,295 @@ class TestBotCommands(unittest.TestCase):
     def test_live_board_update_uses_settings(self):
         self.assertTrue(hasattr(bot_module, "_update_live_board"))
         self.assertTrue(hasattr(bot_module, "_last_available"))
+
+
+# --- v2.5: durations + scan intervals ---------------------------------------
+
+class TestParseDuration(unittest.TestCase):
+    def test_minutes(self):
+        self.assertEqual(bot_module.parse_duration_minutes("15m"), 15)
+        self.assertEqual(bot_module.parse_duration_minutes("30m"), 30)
+        self.assertEqual(bot_module.parse_duration_minutes("90m"), 90)
+
+    def test_hours_and_days(self):
+        self.assertEqual(bot_module.parse_duration_minutes("1h"), 60)
+        self.assertEqual(bot_module.parse_duration_minutes("2h"), 120)
+        self.assertEqual(bot_module.parse_duration_minutes("24h"), 1440)
+        self.assertEqual(bot_module.parse_duration_minutes("1d"), 1440)
+        self.assertEqual(bot_module.parse_duration_minutes("7d"), 10080)
+
+    def test_word_units(self):
+        self.assertEqual(bot_module.parse_duration_minutes("45min"), 45)
+        self.assertEqual(bot_module.parse_duration_minutes("2hours"), 120)
+        self.assertEqual(bot_module.parse_duration_minutes("1 hour"), 60)
+        self.assertEqual(bot_module.parse_duration_minutes("3 days"), 4320)
+
+    def test_plain_number_is_hours(self):
+        self.assertEqual(bot_module.parse_duration_minutes("2"), 120)
+        self.assertEqual(bot_module.parse_duration_minutes("1"), 60)
+
+    def test_spaces_and_compounds(self):
+        self.assertEqual(bot_module.parse_duration_minutes("1 h 30 m"), 90)
+        self.assertEqual(bot_module.parse_duration_minutes("1h30m"), 90)
+        self.assertEqual(bot_module.parse_duration_minutes("1h 30"), 90)
+
+    def test_uppercase(self):
+        self.assertEqual(bot_module.parse_duration_minutes("30M"), 30)
+        self.assertEqual(bot_module.parse_duration_minutes("2H"), 120)
+
+    def test_invalid(self):
+        for bad in ("", "abc", "1x", "m", "h", "0m", "0", "-30m", "1h 30x"):
+            self.assertIsNone(bot_module.parse_duration_minutes(bad), bad)
+
+    def test_format_duration(self):
+        self.assertEqual(bot_module.format_duration(30), "30m")
+        self.assertEqual(bot_module.format_duration(15), "15m")
+        self.assertEqual(bot_module.format_duration(60), "1h")
+        self.assertEqual(bot_module.format_duration(90), "1h 30m")
+        self.assertEqual(bot_module.format_duration(1440), "1d")
+        self.assertEqual(bot_module.format_duration(10080), "7d")
+
+
+class TestScanIntervals(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(self.tmp)
+
+    def test_watch_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            minutes, source = bot_module.get_watch_interval(self.store)
+        self.assertEqual((minutes, source), (360, "default"))
+
+    def test_trending_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            minutes, source = bot_module.get_trending_interval(self.store)
+        self.assertEqual((minutes, source), (60, "default"))
+
+    def test_env_var_fallback(self):
+        with mock.patch.dict(os.environ, {"SCAN_HOURS": "2"}, clear=True):
+            minutes, source = bot_module.get_watch_interval(self.store)
+        self.assertEqual((minutes, source), (120, "env var"))
+        with mock.patch.dict(os.environ, {"TRENDING_HOURS": "3"},
+                             clear=True):
+            minutes, source = bot_module.get_trending_interval(self.store)
+        self.assertEqual((minutes, source), (180, "env var"))
+
+    def test_command_setting_beats_env(self):
+        self.store.set_setting("watch_scan_minutes", "30")
+        with mock.patch.dict(os.environ, {"SCAN_HOURS": "2"}, clear=True):
+            minutes, source = bot_module.get_watch_interval(self.store)
+        self.assertEqual((minutes, source), (30, "command"))
+
+    def test_persistence_roundtrip(self):
+        self.store.set_setting("watch_scan_minutes", "45")
+        self.store.set_setting("trending_scan_minutes", "120")
+        fresh = Store(self.tmp)
+        self.assertEqual(bot_module.get_watch_interval(fresh), (45, "command"))
+        self.assertEqual(
+            bot_module.get_trending_interval(fresh), (120, "command"))
+
+    def test_watch_limits(self):
+        ok, _ = bot_module.validate_interval(15, "watch")
+        self.assertTrue(ok)
+        ok, _ = bot_module.validate_interval(10080, "watch")
+        self.assertTrue(ok)
+        ok, err = bot_module.validate_interval(14, "watch")
+        self.assertFalse(ok)
+        self.assertIn("15m", err)
+        ok, err = bot_module.validate_interval(10081, "watch")
+        self.assertFalse(ok)
+        self.assertIn("7d", err)
+
+    def test_trending_limits(self):
+        ok, _ = bot_module.validate_interval(30, "trending")
+        self.assertTrue(ok)
+        ok, err = bot_module.validate_interval(29, "trending")
+        self.assertFalse(ok)
+        self.assertIn("30m", err)
+        ok, err = bot_module.validate_interval(15, "trending")
+        self.assertFalse(ok)
+
+    def test_setscan_watch_command(self):
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "store", self.store), \
+             mock.patch.object(bot_module, "_update_live_board",
+                               new=mock.AsyncMock(return_value=True)):
+            _run(bot_module.vanity_setscan.callback(ctx, "30m"))
+        self.assertEqual(
+            self.store.get_setting("watch_scan_minutes"), "30")
+        embed = ctx.sent[0][1]["embed"]
+        self.assertIn("30m", embed.description)
+        self.assertIn("watchlist", embed.description)
+
+    def test_setscan_trending_command(self):
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "store", self.store), \
+             mock.patch.object(bot_module, "_update_live_board",
+                               new=mock.AsyncMock(return_value=True)):
+            _run(bot_module.vanity_setscan.callback(ctx, "trending", "2h"))
+        self.assertEqual(
+            self.store.get_setting("trending_scan_minutes"), "120")
+        embed = ctx.sent[0][1]["embed"]
+        self.assertIn("2h", embed.description)
+        self.assertIn("trending", embed.description)
+
+    def test_setscan_rejects_too_fast(self):
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "store", self.store), \
+             mock.patch.object(bot_module, "_update_live_board",
+                               new=mock.AsyncMock(return_value=True)):
+            _run(bot_module.vanity_setscan.callback(ctx, "5m"))
+        self.assertIsNone(self.store.get_setting("watch_scan_minutes"))
+        embed = ctx.sent[0][1]["embed"]
+        self.assertIn("15m", embed.description)
+
+    def test_setscan_rejects_unreadable(self):
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "store", self.store):
+            _run(bot_module.vanity_setscan.callback(ctx, "soon"))
+        self.assertIsNone(self.store.get_setting("watch_scan_minutes"))
+
+    def test_set_next_scan_uses_stored_interval(self):
+        self.store.set_setting("watch_scan_minutes", "30")
+        with mock.patch.object(bot_module, "store", self.store):
+            nxt = bot_module._set_next_scan("watch")
+        self.assertAlmostEqual(nxt, int(__import__("time").time()) + 1800,
+                               delta=5)
+        self.assertEqual(self.store.get_setting("next_watch_at"), str(nxt))
+
+    def test_wait_until_next_returns_at_once_when_due(self):
+        self.store.set_setting("next_watch_at", "1")
+        with mock.patch.object(bot_module, "store", self.store):
+            _run(bot_module._wait_until_next("watch"))
+
+    def test_wait_until_next_waits_when_future(self):
+        import time as _time
+        self.store.set_setting(
+            "next_watch_at", str(int(_time.time()) + 1))
+        with mock.patch.object(bot_module, "store", self.store):
+            t0 = _time.time()
+            _run(bot_module._wait_until_next("watch"))
+            self.assertGreaterEqual(_time.time() - t0, 0.9)
+
+    def test_schedule_shows_interval_and_next_scan(self):
+        self.store.set_setting("watch_scan_minutes", "30")
+        self.store.set_setting("next_watch_at", "1700003600")
+        self.store.set_setting("next_trending_at", "1700001800")
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "store", self.store):
+            _run(bot_module.vanity_schedule.callback(ctx))
+        embed = ctx.sent[0][1]["embed"]
+        text = embed.description
+        self.assertIn("30m", text)
+        self.assertIn("command", text)
+        self.assertIn("next watchlist scan", text)
+        self.assertIn("next trending scan", text)
+        self.assertIn("watchlist:", text)
+
+    def test_live_board_shows_interval(self):
+        from embeds import build_live_board
+        embed = build_live_board(
+            [], {"lowk": {"status": "taken"}}, 1700000000, 1700003600,
+            watch_interval_minutes=30, next_watch_at=1700001800)
+        self.assertIn("30m", embed.description)
+        self.assertIn("next watchlist scan", embed.description)
+
+
+# --- v2.5: short 2-3 letter words -------------------------------------------
+
+class TestShortList(unittest.TestCase):
+    def test_at_least_300_words(self):
+        self.assertGreaterEqual(len(SHORT_WORDS), 300)
+
+    def test_all_2_or_3_letters(self):
+        for word in SHORT_WORDS:
+            self.assertIn(len(word), (2, 3), word)
+            self.assertTrue(word.isalpha(), word)
+            self.assertEqual(word, word.lower(), word)
+
+    def test_no_duplicates(self):
+        self.assertEqual(len(SHORT_WORDS), len(set(SHORT_WORDS)))
+
+    def test_no_tripled_letters(self):
+        for word in SHORT_WORDS:
+            self.assertFalse(has_tripled_letter(word), word)
+
+    def test_no_corny_words(self):
+        for word in SHORT_WORDS:
+            self.assertNotIn(word, CORNY_BLOCKLIST, word)
+
+    def test_known_short_words_present(self):
+        for word in ("ax", "ox", "yo", "ok", "ace", "zen", "neo",
+                     "rex", "max", "jay", "kai", "lux", "sky", "ice"):
+            self.assertIn(word, SHORT_WORDS, word)
+
+    def test_is_short_word(self):
+        self.assertTrue(is_short_word("ace"))
+        self.assertTrue(is_short_word("ax"))
+        self.assertFalse(is_short_word("aura"))  # 4 letters
+        self.assertFalse(is_short_word("leftover"))
+        self.assertFalse(is_short_word("middd"))
+
+    def test_count_short(self):
+        self.assertEqual(count_short(), len(SHORT_WORDS))
+        self.assertEqual(len(short_words()), len(SHORT_WORDS))
+
+    def test_short_score(self):
+        self.assertGreater(short_score("ace"), short_score("zzq"))
+        self.assertGreater(short_score("ace"), 0)
+        self.assertEqual(short_score("aura"), 0)  # 4 letters
+        self.assertEqual(short_score("middd"), 0)
+        self.assertEqual(short_score("a"), 0)
+
+    def test_rank_short_words_only_23(self):
+        ranked = rank_short_words(["ace", "aura", "ax", "leftover", "zen"])
+        self.assertTrue(all(len(i["word"]) in (2, 3) for i in ranked))
+        self.assertNotIn("aura", [i["word"] for i in ranked])
+        self.assertNotIn("leftover", [i["word"] for i in ranked])
+
+    def test_short_rotation_changes_order(self):
+        first = rotate_cool_list(SHORT_WORDS, seed="2026-12-04#1")
+        second = rotate_cool_list(SHORT_WORDS, seed="2026-12-04#2")
+        self.assertNotEqual(first, second)
+        self.assertEqual(sorted(first), sorted(SHORT_WORDS))
+
+    def test_short_command_only_23_in_output(self):
+        ctx = _FakeCtx()
+        with mock.patch.object(bot_module, "check_code_cached",
+                               new=mock.AsyncMock(return_value=(TAKEN, None))), \
+             mock.patch.object(bot_module, "_update_live_board",
+                               new=mock.AsyncMock(return_value=True)):
+            _run(bot_module._run_short(ctx, 20))
+        text = ""
+        for args, kwargs in ctx.sent:
+            embed = kwargs.get("embed")
+            if embed is not None:
+                text += f"{embed.title or ''} {embed.description or ''}\n"
+        self.assertIn("2-3 letter", text)
+        self.assertIn("rare", text)
+        # No 4-6 letter cool word may appear in the short output.
+        for word in ("aura", "velvet", "lowk", "chill", "noir"):
+            self.assertNotIn(f"`{word}`", text)
+
+    def test_short_dedup_skips_recent(self):
+        ctx = _FakeCtx()
+        store = bot_module.store
+        first_batch = rotate_cool_list(
+            SHORT_WORDS, seed="2026-12-04#1")[:20]
+        for word in first_batch:
+            store.record_checked(word, TAKEN)
+        with mock.patch.object(bot_module, "check_code_cached",
+                               new=mock.AsyncMock(return_value=(TAKEN, None))), \
+             mock.patch.object(bot_module, "_update_live_board",
+                               new=mock.AsyncMock(return_value=True)):
+            _run(bot_module._run_short(ctx, 20))
+        text = ""
+        for args, kwargs in ctx.sent:
+            embed = kwargs.get("embed")
+            if embed is not None:
+                text += f"{embed.title or ''} {embed.description or ''}\n"
+        for word in first_batch:
+            self.assertNotIn(f"`{word}`", text)
 
 
 if __name__ == "__main__":

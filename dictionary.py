@@ -292,6 +292,81 @@ def is_cool(word):
     return is_real_word(word)
 
 
+
+
+# --- short words (2-3 letters) --------------------------------------
+# v2.5: real short words + pronounceable syllable combos (cv / cvc).
+# all 2-3 letters, lowercase, no dupes, no tripled letters,
+# no corny blocklist words. 2-3 letter vanities are rare and
+# mostly taken — this list is for `!vanity short` only.
+SHORT_WORDS = [
+    "ace", "ad", "ah", "am", "an", "ant", "ape", "arc",
+    "art", "as", "ash", "at", "ax", "ba", "bat", "bay",
+    "be", "bee", "bi", "bio", "bo", "bow", "box", "boy",
+    "bu", "bug", "bun", "by", "ca", "cap", "car", "cat",
+    "ce", "ci", "co", "cog", "cow", "cu", "cue", "cup",
+    "cut", "da", "de", "den", "dew", "di", "dim", "dip",
+    "do", "dog", "dot", "dry", "du", "due", "ear", "eat",
+    "ebb", "eel", "elk", "elm", "emu", "end", "era", "eve",
+    "ex", "eye", "fa", "fan", "far", "fat", "fe", "few",
+    "fi", "fig", "fin", "fir", "fit", "fo", "fog", "fox",
+    "fu", "fun", "ga", "gap", "gas", "ge", "gem", "get",
+    "gi", "gig", "gin", "go", "gu", "gum", "gun", "gut",
+    "guy", "ha", "hat", "he", "hen", "her", "hey", "hi",
+    "hid", "hip", "hit", "ho", "hog", "hop", "hot", "how",
+    "hu", "hub", "hue", "hug", "hum", "ice", "id", "if",
+    "ill", "in", "ink", "ion", "is", "it", "ja", "jam",
+    "jar", "jaw", "jay", "je", "jet", "ji", "jo", "job",
+    "joy", "ju", "jug", "ka", "kai", "ke", "ken", "key",
+    "ki", "kid", "kin", "kit", "ko", "ku", "la", "lab",
+    "lad", "lag", "lap", "law", "lay", "le", "leg", "let",
+    "li", "lid", "lie", "lip", "lo", "log", "lot", "low",
+    "lu", "lux", "ma", "mad", "man", "map", "mar", "mat",
+    "max", "may", "me", "men", "met", "mi", "mix", "mo",
+    "mob", "mod", "mom", "mu", "mud", "mug", "my", "na",
+    "nap", "ne", "neo", "net", "new", "ni", "nil", "no",
+    "nod", "nor", "not", "now", "nu", "nut", "oak", "oat",
+    "odd", "off", "oh", "oil", "ok", "old", "on", "one",
+    "opt", "orb", "ore", "our", "out", "owl", "own", "ox",
+    "pa", "pad", "pal", "pan", "pat", "paw", "pay", "pe",
+    "pen", "pet", "pi", "pie", "pig", "pin", "pit", "ply",
+    "po", "pod", "pop", "pot", "pro", "pry", "pu", "put",
+    "ra", "rag", "ram", "rap", "rat", "raw", "ray", "re",
+    "red", "rex", "ri", "rib", "rid", "rig", "rim", "rip",
+    "ro", "rob", "rod", "rot", "row", "ru", "rub", "rug",
+    "run", "rut", "sa", "sad", "sap", "sat", "saw", "say",
+    "se", "sea", "see", "set", "sew", "shy", "si", "sir",
+    "sis", "sit", "six", "ski", "sky", "sly", "so", "sob",
+    "son", "spy", "su", "sub", "sue", "sun", "ta", "tab",
+    "tag", "tan", "tap", "te", "tea", "ten", "ti", "tie",
+    "tin", "tip", "to", "toe", "ton", "top", "tow", "toy",
+    "try", "tu", "tub", "tug", "two", "up", "us", "use",
+    "va", "van", "ve", "vet", "vi", "via", "vo", "vow",
+    "vu", "wa", "war", "was", "wax", "way", "we", "web",
+    "wet", "wi", "win", "wit", "wo", "won", "wow", "wu",
+    "ya", "yak", "yam", "yap", "yaw", "yen", "yes", "yet",
+    "yin", "yo", "yog", "you", "yu", "za", "zap", "ze",
+    "zen", "zi", "zip", "zo", "zoo", "zu",
+]
+
+def short_words():
+    """Every short word, in list order."""
+    return list(SHORT_WORDS)
+
+def count_short():
+    return len(SHORT_WORDS)
+
+def is_short_word(word):
+    """True only if `word` is a known 2-3 letter short word."""
+    if not isinstance(word, str):
+        return False
+    w = word.strip().lower()
+    if not w.isalpha() or len(w) not in (2, 3):
+        return False
+    if re.search(r"(.)\1\1", w):
+        return False
+    return w in set(SHORT_WORDS)
+
 # Backwards-compat names — v2.4 has no unique/wild list, no
 # categories, no 7+ letter words.
 CATEGORIES = ["cool"]

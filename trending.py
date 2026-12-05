@@ -344,6 +344,25 @@ def rank_cool_words(words, limit=20):
     return ranked[:limit]
 
 
+def rank_short_words(words, limit=20):
+    """Rank 2-3 letter words by short score. Returns
+    [{word, brand_score, combined}, ...] — same shape as
+    rank_cool_words so the bot can reuse its output code."""
+    from scoring import short_score
+    ranked = []
+    for word in words:
+        if len(word) not in (2, 3):
+            continue
+        score = short_score(word)
+        ranked.append({
+            "word": word,
+            "brand_score": score,
+            "combined": float(score),
+        })
+    ranked.sort(key=lambda r: (-r["combined"], r["word"]))
+    return ranked[:limit]
+
+
 # Backwards-compat alias.
 def rank_unique_words(words, limit=20):
     return rank_cool_words(words, limit=limit)
