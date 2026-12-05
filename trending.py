@@ -11,13 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Trending engine — finds trending words, no paid keys (v2.3).
-
-v2.3: extracts 4-9 letter words (not just 4-5), so longer real
-words like "leftover" can trend too. Candidate generation is
-REAL WORDS ONLY — see generate_candidates: no suffix/prefix
-padding, no doubled letters, no "middd" ever again.
-
+"""Trending engine — cool 4-6 letter words only (v2.4).
 
 Live sources (all public, no auth, no paid keys):
     Google Trends daily RSS ......... weight 3
@@ -26,28 +20,13 @@ Live sources (all public, no auth, no paid keys):
     Urban Dictionary word of the day  weight 2
     Hacker News front-page RSS ...... weight 1
 
-Each source yields titles/text. `extract_words` pulls alphabetic
-4-9 letter words out of that text, filler words are dropped, and a
-word's trend score is its frequency across sources times the
-source weight, plus a boost if it is in the Dec 2026 slang seed.
+A dead source never kills a run — failures yield empty lists.
+Offline fallback: the cool list, so trending never returns
+nothing.
 
-Offline fallback: if every source fails (no network, or all
-requests time out), trending still works from the built-in
-TRENDING_SEED + the top dictionary words, so `!vanity trending`
-never returns nothing.
-
-Scoring / ranking (see scoring.py for brandability):
-    combined = 0.6 * normalised trend score
-             + 0.4 * brandability score
-    shorter (4) beats longer (5) on ties, available-first
-    ordering happens in bot.py after the live availability check.
-
-Candidate generation (v2.3): `generate_candidates` returns REAL
-WORDS ONLY. A suggestion must already be a real word in the
-dictionary or the unique list, or a real compound of two real
-words (wild + fire = wildfire). No suffixes, no prefixes, no
-letter padding, no doubled/tripled letters. If it is not a real
-word, it is not suggested — full stop.
+Extraction is 4-6 letters only. Ranking is 60% trend +
+40% cool score. Candidate generation is real cool words
+only — no suffixes, no prefixes, no letter padding.
 """
 
 import asyncio
@@ -58,20 +37,19 @@ from collections import Counter
 
 import aiohttp
 
-from dictionary import TRENDING_SEED, all_words, is_real_word, unique_words, words_of_length
-from scoring import brand_score, has_tripled_letter, is_pronounceable, uniqueness_score
+from dictionary import COOL_WORDS, TRENDING_SEED, all_words, is_real_word
+from scoring import cool_score, has_tripled_letter, is_pronounceable
 
-# Filler 4-5 letter words that would swamp real trends if counted.
 STOPWORDS = {
     "that", "with", "from", "this", "have", "will", "your", "about",
     "more", "when", "what", "than", "then", "them", "they", "were",
     "been", "also", "into", "over", "just", "like", "good", "time",
     "year", "years", "people", "after", "first", "their", "there",
-    "which", "other", "about", "would", "could", "should", "these",
-    "those", "while", "where", "being", "under", "between", "through",
+    "which", "other", "would", "could", "should", "these",
+    "those", "while", "where", "being", "under", "between",
     "before", "never", "every", "today", "right", "still", "back",
     "much", "many", "some", "only", "even", "most", "very", "really",
-    "says", "said", "says", "says", "news", "video", "watch", "read",
+    "says", "said", "news", "video", "watch", "read",
     "show", "shows", "part", "ways", "week", "month", "world",
     "state", "states", "united", "america", "american", "president",
     "house", "white", "court", "police", "woman", "women", "child",
@@ -81,62 +59,41 @@ STOPWORDS = {
     "media", "online", "internet", "breaking", "update", "updates",
     "latest", "report", "reports", "source", "sources", "according",
     "around", "during", "against", "without", "within", "because",
-    "another", "however", "already", "through", "before", "never",
-    "every", "today", "really", "should", "would", "could", "about",
-    "after", "first", "their", "there", "which", "other", "while",
-    "where", "being", "under", "between", "through", "people",
-    "person", "things", "something", "anything", "everything",
+    "another", "however", "already", "through", "person", "things",
+    "something", "anything", "everything",
 }
 
-_WORD_RE = re.compile(r"[a-z]{4,9}")
+_WORD_RE = re.compile(r"[a-z]{4,6}")
 TREND_CACHE_TTL = 3600  # 1 hour
-DEFAULT_LENGTHS = (4, 5, 6, 7, 8, 9)  # v2.3: trending pulls 4-9 letters
+DEFAULT_LENGTHS = (4, 5, 6)
 SEED_BOOST = 3.0
 
 SOURCES = [
-    {
-        "name": "google_trends",
-        "kind": "rss",
-        "url": "https://trends.google.com/trends/trendingsearches/daily/rss?geo=US",
-        "weight": 3.0,
-    },
-    {
-        "name": "reddit_popular",
-        "kind": "reddit",
-        "url": "https://www.reddit.com/r/popular/hot.json?limit=50",
-        "weight": 2.0,
-    },
-    {
-        "name": "reddit_all",
-        "kind": "reddit",
-        "url": "https://www.reddit.com/r/all/hot.json?limit=50",
-        "weight": 2.0,
-    },
-    {
-        "name": "urban_dictionary",
-        "kind": "urban",
-        "url": "https://api.urbandictionary.com/v0/words_of_the_day",
-        "weight": 2.0,
-    },
-    {
-        "name": "hacker_news",
-        "kind": "rss",
-        "url": "https://news.ycombinator.com/rss",
-        "weight": 1.0,
-    },
+    {"name": "google_trends", "kind": "rss",
+     "url": "https://trends.google.com/trends/trendingsearches/daily/rss?geo=US",
+     "weight": 3.0},
+    {"name": "reddit_popular", "kind": "reddit",
+     "url": "https://www.reddit.com/r/popular/hot.json?limit=50",
+     "weight": 2.0},
+    {"name": "reddit_all", "kind": "reddit",
+     "url": "https://www.reddit.com/r/all/hot.json?limit=50",
+     "weight": 2.0},
+    {"name": "urban_dictionary", "kind": "urban",
+     "url": "https://api.urbandictionary.com/v0/words_of_the_day",
+     "weight": 2.0},
+    {"name": "hacker_news", "kind": "rss",
+     "url": "https://news.ycombinator.com/rss",
+     "weight": 1.0},
 ]
 
-HEADERS = {"User-Agent": "VanityWatch/2.0 (trending tracker)"}
+HEADERS = {"User-Agent": "VanityWatch/2.4 (trending tracker)"}
 
-
-# --- Extraction -------------------------------------------------------------
 
 def extract_words(text, lengths=DEFAULT_LENGTHS):
     """Pull alphabetic words of the given lengths out of free text.
 
-    Lowercases, strips punctuation / numbers / URLs, keeps only
-    words of the asked lengths (default 4-9 in v2.3), drops filler.
-    Returns a list (with repeats — frequency matters upstream).
+    Lowercases, strips URLs, keeps only 4-6 letter words, drops
+    filler. Returns a list (with repeats — frequency matters).
     """
     if not text:
         return []
@@ -160,8 +117,6 @@ def count_words(texts, lengths=DEFAULT_LENGTHS):
         counts.update(extract_words(text, lengths=lengths))
     return counts
 
-
-# --- Source parsing (pure functions, easy to test offline) ------------------
 
 def titles_from_rss(xml_text):
     """Pull <title> texts out of an RSS feed."""
@@ -209,8 +164,6 @@ def words_from_urban(payload):
     return words
 
 
-# --- Live fetching ----------------------------------------------------------
-
 async def _fetch_text(session, url, timeout=10):
     try:
         async with session.get(url, headers=HEADERS,
@@ -234,7 +187,7 @@ async def _fetch_json(session, url, timeout=10):
 
 
 async def fetch_source(session, source):
-    """Fetch one source. Returns (name, weight, [texts]) or ([], on fail)."""
+    """Fetch one source. Returns (name, weight, [texts])."""
     kind = source["kind"]
     if kind == "rss":
         xml = await _fetch_text(session, source["url"])
@@ -249,8 +202,7 @@ async def fetch_source(session, source):
 
 
 async def fetch_all_sources(session):
-    """Fetch every source concurrently. Failures yield empty lists —
-    one dead source never kills the whole trending run."""
+    """Fetch every source concurrently. Failures yield empty lists."""
     results = await asyncio.gather(
         *(fetch_source(session, src) for src in SOURCES),
         return_exceptions=True,
@@ -263,15 +215,12 @@ async def fetch_all_sources(session):
     return out
 
 
-# --- Scoring ----------------------------------------------------------------
-
 def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST):
     """Rank words from [(name, weight, [texts]), ...].
 
-    Returns a list of dicts, best first:
-        {"word", "trend_score", "brand_score", "combined", "sources"}
-    trend_score = sum(count * source weight) + seed boost.
-    combined    = 0.6 * normalised trend + 0.4 * brandability.
+    Returns [{word, trend_score, brand_score, combined, sources}],
+    best first. brand_score is the cool score (kept name for
+    backwards compat). Only 4-6 letter words are ever returned.
     """
     counts = Counter()
     word_sources = {}
@@ -280,7 +229,6 @@ def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST)
             counts[word] += count * weight
             word_sources.setdefault(word, set()).add(name)
 
-    # Seed words get a boost even if no live source mentioned them.
     seed = [w for w in TRENDING_SEED if len(w) in lengths]
     for word in seed:
         counts[word] += seed_boost
@@ -292,7 +240,9 @@ def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST)
     top = max(counts.values())
     ranked = []
     for word, trend in counts.items():
-        brand = brand_score(word)
+        if len(word) not in lengths:
+            continue
+        brand = cool_score(word)
         combined = round(0.6 * (trend / top * 100) + 0.4 * brand, 1)
         ranked.append({
             "word": word,
@@ -301,30 +251,28 @@ def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST)
             "combined": combined,
             "sources": sorted(word_sources.get(word, set())),
         })
-    # Highest combined first, then alphabetical on ties.
     ranked.sort(key=lambda r: (-r["combined"], r["word"]))
     return ranked
 
 
 def offline_trending(limit=20, lengths=DEFAULT_LENGTHS):
-    """Trending with no network at all: seed words first, then the
-    most brandable dictionary words. Always returns something."""
+    """Trending with no network: seed words first, then the most
+    cool-scoring cool words. Always returns something, 4-6 only."""
     seed = [w for w in TRENDING_SEED if len(w) in lengths]
     ranked = []
     for word in seed:
-        brand = brand_score(word)
+        brand = cool_score(word)
         ranked.append({
             "word": word, "trend_score": SEED_BOOST, "brand_score": brand,
             "combined": round(0.6 * 50 + 0.4 * brand, 1),
             "sources": ["seed"],
         })
     if len(ranked) < limit:
-        # v2.3: for 6-9 letter lengths the pool is the unique list.
-        pool = [w for w in all_words() + unique_words()
+        pool = [w for w in all_words()
                 if len(w) in lengths and w not in seed]
-        pool.sort(key=lambda w: (-brand_score(w), w))
+        pool.sort(key=lambda w: (-cool_score(w), w))
         for word in pool[: limit - len(ranked)]:
-            brand = brand_score(word)
+            brand = cool_score(word)
             ranked.append({
                 "word": word, "trend_score": 0.0, "brand_score": brand,
                 "combined": round(0.4 * brand, 1),
@@ -334,98 +282,58 @@ def offline_trending(limit=20, lengths=DEFAULT_LENGTHS):
     return ranked[:limit]
 
 
-# --- Candidate generation (v2.3: REAL WORDS ONLY) ------------------------
-
 def generate_candidates(stems, limit=20, min_brand=55):
-    """Real-word suggestions only — the "middd" fix.
+    """Real cool words only.
 
-    A candidate is suggested ONLY if it is already a real word:
-    - the stem itself, if it is in the dictionary / unique list, or
-    - a concatenation of two real words that is itself a real
-      word in the dictionary / unique list (wild + fire = wildfire,
-      moon + light = moonlight, left + over = leftover).
-
-    NO suffixes ("ly", "io", "ex"), NO prefixes ("re", "un"),
-    NO letter padding, NO doubled/tripled letters. Anything with
-    a tripled letter scores 0 and is rejected. If a combo is not
-    a real word, it is not suggested — full stop.
-    Returns a list of words, best brand score first.
+    A candidate is suggested ONLY if it is already a real cool
+    word: the stem itself, if it is in the cool list. No suffixes,
+    no prefixes, no letter padding, no doubled/tripled letters.
     """
     stems = [str(x).strip().lower() for x in (stems or []) if x]
     stems = [x for x in stems if x.isalpha() and is_real_word(x)]
     found = {}
-
-    def _consider(word):
-        if not word or not word.isalpha():
-            return
-        if has_tripled_letter(word):
-            return
-        if not is_real_word(word):
-            return
-        score = brand_score(word)
-        # v2.3: real words are kept even if their brand score is
-        # below min_brand — a real compound like "wildfire" (43)
-        # or "moonlight" (22) is still a great vanity. The brand
-        # floor only applies to short invented-style words; real
-        # 6+ letter words in the unique list always qualify.
-        if score < min_brand and word not in unique_words():
-            return
-        if word not in found or score > found[word]:
-            found[word] = score
-
     for stem in stems:
-        _consider(stem)
-        # Real compounds only: stem + another real stem, kept only
-        # if the result is itself a real word we know.
-        for other in stems:
-            if other == stem:
-                continue
-            _consider(stem + other)
-            _consider(other + stem)
-
+        if has_tripled_letter(stem):
+            continue
+        score = cool_score(stem)
+        if score < min_brand and stem not in COOL_WORDS:
+            continue
+        if stem not in found or score > found[stem]:
+            found[stem] = score
     ordered = sorted(found.items(), key=lambda kv: (-kv[1], kv[0]))
     return [word for word, _ in ordered[:limit]]
 
 
-# --- Dedup + rotation (v2.3: no more same words every time) ---------------
-
 def filter_recently_checked(codes, recently_checked):
-    """Split `codes` into (fresh, already_seen).
-
-    `recently_checked` is a set of codes checked in the last 24h.
-    Fresh codes are the ones worth checking again; already-seen
-    codes are reported, not re-checked.
-    """
+    """Split `codes` into (fresh, already_seen)."""
     recent = set(recently_checked or [])
     fresh = [c for c in codes if c not in recent]
     seen = [c for c in codes if c in recent]
     return fresh, seen
 
 
-def rotate_unique_list(words, seed):
-    """Shuffle a word list deterministically for one run.
-
-    Same seed -> same order (so a run is reproducible); a
-    different seed (date + run number) -> a different order, so
-    repeated `!vanity unique` runs surface different words
-    instead of the same top 20 every time.
-    """
+def rotate_cool_list(words, seed):
+    """Shuffle a word list deterministically for one run."""
     words = list(words)
     random.Random(str(seed)).shuffle(words)
     return words
 
 
-def rank_unique_words(words, limit=20):
-    """Rank unique/wild words by uniqueness + brandability.
+# Backwards-compat alias.
+def rotate_unique_list(words, seed):
+    return rotate_cool_list(words, seed)
 
-    combined = 50% uniqueness + 50% brandability, available-first
-    ordering happens in bot.py after the live check.
-    Returns [{word, uniqueness, brand_score, combined}, ...].
-    """
+
+def rank_cool_words(words, limit=20):
+    """Rank cool words by cool score. Returns
+    [{word, uniqueness, brand_score, combined}, ...]."""
+    from scoring import uniqueness_score
     ranked = []
     for word in words:
+        if len(word) not in (4, 5, 6):
+            continue
         unique = uniqueness_score(word)
-        brand = brand_score(word)
+        brand = cool_score(word)
         ranked.append({
             "word": word,
             "uniqueness": unique,
@@ -436,22 +344,25 @@ def rank_unique_words(words, limit=20):
     return ranked[:limit]
 
 
-# --- Engine -----------------------------------------------------------------
+# Backwards-compat alias.
+def rank_unique_words(words, limit=20):
+    return rank_cool_words(words, limit=limit)
+
 
 class TrendingEngine:
     """Live trending with a 1-hour in-memory cache and offline fallback."""
 
     def __init__(self, cache_ttl=TREND_CACHE_TTL):
         self.cache_ttl = cache_ttl
-        self._cache = {}  # (lengths, limit) -> (fetched_at, ranked)
+        self._cache = {}
 
     def _cache_key(self, lengths, limit):
         return (tuple(sorted(lengths)), limit)
 
     async def get_trending(self, session=None, limit=20, lengths=DEFAULT_LENGTHS,
                            use_live=True):
-        """Ranked trending words. Live when possible, offline seed
-        when the network fails. Returns (ranked, live_used_bool)."""
+        """Ranked trending words. Live when possible, offline cool
+        list when the network fails. Returns (ranked, live_used)."""
         key = self._cache_key(lengths, limit)
         now = time.time()
         cached = self._cache.get(key)

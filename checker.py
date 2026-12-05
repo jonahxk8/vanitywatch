@@ -50,6 +50,7 @@ CHECK_CACHE_TTL = 300  # 5 minutes
 
 _CODE_RE = re.compile(r"^[a-z0-9_-]{2,32}$")
 _CODE_45_RE = re.compile(r"^[a-z0-9_-]{4,5}$")
+_CODE_456_RE = re.compile(r"^[a-z0-9_-]{4,6}$")
 
 # Statuses returned by check_code().
 TAKEN = "taken"
@@ -82,17 +83,27 @@ def validate_code(code):
 
 
 def validate_code_45(code):
-    """Validate a 4-5 letter code (the trending / scan commands).
+    """Validate a 4-5 letter code. Kept for backwards compat."""
+    ok, clean = validate_code(code)
+    if not ok:
+        return False, clean
+    if not _CODE_45_RE.match(clean):
+        return False, f"`{clean}` is not 4-5 letters."
+    return True, clean
+
+
+def validate_code_456(code):
+    """Validate a 4-6 letter code (trending / cool commands).
 
     Returns (ok, clean_code_or_error_message)."""
     ok, clean = validate_code(code)
     if not ok:
         return False, clean
-    if not _CODE_45_RE.match(clean):
+    if not _CODE_456_RE.match(clean):
         return (
             False,
-            f"`{clean}` is not 4-5 letters — trending and scan "
-            "commands only check 4-5 letter codes.",
+            f"`{clean}` is not 4-6 letters — trending and cool "
+            "commands only check 4-6 letter codes.",
         )
     return True, clean
 

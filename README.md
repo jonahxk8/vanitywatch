@@ -1,313 +1,230 @@
-# VanityWatch v2.3 — Discord vanity tracker with unique wild words
+# vanitywatch v2.4 — discord vanity tracker
 
-VanityWatch checks if a server vanity looks **taken or available**,
-finds **trending 4-5 letter words** and checks if *they* are
-available, and pings you when a code you are watching frees up.
+vanitywatch checks if a server vanity looks taken or available,
+finds cool 4-6 letter words, and tells you when a code you are
+watching frees up.
 
-**Tracker only. It never claims anything.**
+tracker only. it never claims anything.
 
-- No auto-claim, no auto-sniping, no setting a vanity URL.
-- No user token / selfbot — only a normal **BOT token** (`DISCORD_TOKEN`).
-- If a code shows **Available**, you claim it yourself in Discord:
-  **Server Settings > Vanity URL** (your server needs to be Level 3
-  boosted for a vanity URL — that is Discord's rule, not the bot's).
+- no auto-claim, no auto-sniping, no setting a vanity url.
+- no user token / selfbot — only a normal bot token (`DISCORD_TOKEN`).
+- if a code shows available, you claim it yourself in discord:
+  server settings > vanity url (your server needs to be level 3
+  boosted for a vanity url — that is discord's rule, not the bot's).
 
-How it checks: the public invite lookup,
+how it checks: the public invite lookup,
 `GET https://discord.com/api/v10/invites/<code>` — 200 = taken,
-404 = available, 429 = rate-limited (it backs off). One check per
-~2 seconds, max 60 checks per scan, so it does not hammer Discord.
+404 = available, 429 = rate-limited (it backs off). one check per
+~2 seconds, max 60 checks per scan.
 
-**License:** Apache License 2.0 — see `LICENSE`. Every source file
-carries the Apache header (`Copyright 2026 jonahxk8`).
-
----
-
-## What is new in v2.3
-
-- **Unique / wild words** — 704 real, uncommon 6-10 letter words
-  (leftover, wildfire, moonlight, midnight, stardust, blackout,
-  daydream, thunder, sunset, waterfall, phoenix, renegade...).
-  New commands: `!vanity unique`, `!vanity wild`, `!vanity scanunique`.
-- **Gibberish combos REMOVED.** v2 suggested padded stems like
-  "middd" (it was even in the seed list). v2.3 suggestions are
-  REAL WORDS ONLY — a word in the dictionary / unique list, or a
-  real compound of two real words (wild + fire = wildfire).
-  Anything else is never suggested.
-- **Trending pulls 4-9 letter words now** (was 4-5), so longer
-  real words can trend too.
-- **No more same words every time.** Trending, scan and unique
-  runs skip words already checked in the last 24h, and the unique
-  list rotates per run — repeat runs surface NEW words.
-  Each run reports how many words were new vs already seen.
-
-## What was new in v2
-
-- **Trending engine** (`trending.py`) — pulls live trending words
-  from Google Trends (daily RSS), Reddit r/popular + r/all,
-  Urban Dictionary word of the day, and Hacker News front page.
-  No paid keys, no auth. Extracts 4-5 letter words, scores them by
-  frequency across sources, and ranks them by trend + brandability.
-- **Offline fallback** — if the network is down, trending still
-  works from the built-in Dec 2026 slang seed (rizz, gyat, slay,
-  sigma, yeet, aura, drip…) plus the dictionary.
-- **Brandability scoring** (`scoring.py`) — every word gets a
-  0-100 score for how sayable / spellable / memorable it is
-  (vowel ratio, no consonant pile-ups, no confusing lookalikes,
-  shorter is better). Generated combos must score 55+.
-- **Candidate generation** — brandable 4-5 letter combos built
-  from trending stems (stem + ending, prefix + stem, stem + stem).
-  Only pronounceable combos are suggested. No random gibberish.
-- **2,027-word dictionary** (`dictionary.py`) — 929 four-letter
-  and 1,098 five-letter words in 9 categories: short, gaming,
-  money, social, clean, names, trending, brand, extra.
-- **SQLite storage** (`data.py`) — watchlist, available-find
-  history, stats, settings and trending cache live in
-  `data/vanity.db` (JSON fallback if SQLite cannot open).
-- **Rate limiting done properly** — token-bucket limiter
-  (1 check / 2s), exponential backoff on 429 using Retry-After,
-  a 5-minute check cache, per-guild cooldowns on scan/trending,
-  max 60 checks per scan, embeds paginated at 10 per page.
-- **Background auto-trending scan** — every 6 hours (change with
-  `TRENDING_HOURS`) it pulls trending words, checks the top 20,
-  and alerts your channel about newly available ones.
-- **Slash commands** — `/vanity check`, `/vanity trending`,
-  `/vanity stats`, `/vanity help` alongside all the `!` commands.
-- **New commands** — `trending`, `trending4`, `trending5`,
-  `scan4`, `scan5`, `alerts`, `stats`, `history`.
+**license:** apache license 2.0 — see `LICENSE`. every source file
+carries the apache header (`Copyright 2026 jonahxk8`).
 
 ---
 
-## Commands (prefix `!`)
+## what is new in v2.4
 
-| Command | What it does |
+- **cool only.** the whole bot deals in 4, 5 and 6 letter words.
+  547 cool, nonchalant words: lowk, aura, chill, noir, dusk,
+  velvet, ember, ghost, drift, lunar, slate, chrome, quiet,
+  still, smoke, night. the 7-10 letter unique list is gone.
+- **no corny stuff.** no hype words, no cute words, no emojis
+  anywhere in the bot output. copy is clean, minimal, lowercase.
+- **simpler.** ten commands, one help page. nothing else.
+- **live board.** one message in your alert channel, edited in
+  place on every scan. it shows available cool words, your
+  watchlist, last updated, next scan. no spam.
+- **live alerts.** when a watched code flips to available, you
+  get a short alert in the alert channel right away.
+- **paged embeds.** every list has prev / next buttons, 10 items
+  per page, footer shows page 1/3. style is sable's: black,
+  bronze `#B08D57` accent, white headings, soft grey text,
+  lowercase, no gradients, no emojis.
+- **trending is 4-6 letters now**, and repeat runs skip words
+  checked in the last 24h, so you see new words instead of the
+  same list every time.
+
+---
+
+## commands (prefix `!`)
+
+| command | what it does |
 |---|---|
-| `!vanity help` | Full list, and how claiming works |
-| `!vanity unique [limit]` | **Main new command (v2.3)** — unique 6-10 letter words, checked live, ranked by uniqueness + brand |
-| `!vanity wild [limit]` | Same as unique, shuffled differently every run |
-| `!vanity scanunique` | Scan the unique list in batches (max 60 per run) |
-| `!vanity trending [4\|5\|long\|both] [limit]` | Trending words (4-9 letters), checked live, ranked by trend + brand score |
-| `!vanity trending4` / `!vanity trending5` | Trending 4-letter / 5-letter words only |
-| `!vanity scan4` / `!vanity scan5` | Scan the full 4- or 5-letter dictionary in batches (max 60 per run) |
-| `!vanity check <code>` | Check one code right now — Taken / Available / Rate-limited |
-| `!vanity watch <code>` | Watch a code (max 25) |
-| `!vanity unwatch <code>` | Stop watching a code |
-| `!vanity list` | Your watchlist + last known status |
-| `!vanity add <word>` | Add your own word to check later |
-| `!vanity scan [category]` | Scan a dictionary category, reports only the AVAILABLE ones |
-| `!vanity trending <category>` | Words in a dictionary category |
-| `!vanity alerts` | Where alerts go + scan schedules |
-| `!vanity setup #channel` | Set the alert channel |
-| `!vanity stats` | Checks done, finds, rate-limit status, last trending run |
-| `!vanity history` | Last available finds with timestamps |
+| `!vanity check <code>` | check one code right now |
+| `!vanity trending [limit]` | trending cool words, checked live |
+| `!vanity cool [limit]` | cool 4-6 letter words, checked live |
+| `!vanity watch <code>` | watch a code (max 25) |
+| `!vanity unwatch <code>` | stop watching a code |
+| `!vanity list` | your watchlist |
+| `!vanity setup #channel` | alert channel + live board |
+| `!vanity live` | post the live board here |
+| `!vanity stats` | checks, finds, last scan |
+| `!vanity help` | this list, one page |
 
-Slash equivalents: `/vanity check`, `/vanity trending`,
-`/vanity unique`, `/vanity stats`, `/vanity help`.
+slash equivalents: `/vanity check`, `/vanity trending`,
+`/vanity cool`, `/vanity watch`, `/vanity unwatch`, `/vanity list`,
+`/vanity setup`, `/vanity live`, `/vanity stats`, `/vanity help`.
 
-Examples:
+examples:
 
 ```
-!vanity unique
-!vanity wild
-!vanity scanunique
+!vanity cool
+!vanity cool 30
 !vanity trending
-!vanity trending 5 30
-!vanity trending4
-!vanity trending5 10
-!vanity scan4
-!vanity scan5
+!vanity trending 10
 !vanity check aura
 !vanity watch aura
-!vanity stats
-!vanity history
+!vanity setup #alerts
+!vanity live
 ```
 
-`!vanity trending` output looks like:
+codes are lowercase, 2-32 chars, letters / numbers / `-` / `_`
+only. trending and cool only ever return 4-6 letter words.
 
-```
-Trending 4-5 letter words (live sources, top 20 checked):
+## the live board
 
-AVAILABLE — claim by hand if you want one:
-- `noor` — trend 3.0, brand 92/100
-- `flex` — trend 3.0, brand 88/100
+run `!vanity setup #channel` once. the bot posts one live board
+message in that channel and edits it in place on every scan:
 
-Claim it yourself: Server Settings > Vanity URL
-(needs a Level 3 boosted server).
+- available cool words right now
+- your watchlist and each code's last known status
+- last updated, next scan
 
-Taken (for reference):
-- `aura` — trend 9.0, brand 80/100
-...
+it also posts a short alert in the same channel the moment a
+watched code flips to available. the board updates with it.
 
-Brandable combos from these trends
-(check with `!vanity check <code>`):
-`aurio`, `vibex`, `novly`, ...
-```
+scans run on a schedule: trending every 1 hour
+(`TRENDING_HOURS`), watchlist every 6 hours (`SCAN_HOURS`).
+both are variables you can change. the trending scan also
+re-checks your watchlist, so a flip is caught within the hour.
 
-Codes must be lowercase, 2–32 characters, letters / numbers / `-` / `_`
-only. Trending and scan commands only check 4–5 letter codes.
+## the cool list
 
-## The trending engine, in short
+547 words, 4-6 letters, in one list. no duplicates, no tripled
+letters, no hype words, no trademarks, no discord reserved words.
+every word is real, calm and lowkey — night, water, sky, stone,
+street, sound. ranked by cool score (sayable, spellable,
+short) — no hype boost.
 
-1. Fetch Google Trends RSS, Reddit hot titles, Urban Dictionary
-   word of the day, Hacker News titles — all public, no keys.
-   One dead source never kills the run; if all fail, the offline
-   seed takes over and the result is labelled "offline seed".
-2. Extract 4–5 letter words, drop filler words (that, with, from…).
-3. Trend score = mentions × source weight (Google 3, Reddit 2,
-   Urban Dictionary 2, Hacker News 1) + a boost for Dec 2026
-   slang-seed words.
-4. Combined rank = 60% trend + 40% brandability. Shorter wins ties.
-5. Availability is checked live, 1 per ~2s, max 60 per run.
-   Available first, taken listed for reference. Words checked
-   in the last 24h are skipped, so a repeat run shows new words.
-6. Results are cached for 1 hour, so running `!vanity trending`
-   twice in a row does not re-fetch everything.
+## how the background checks work
 
-## The dictionary
+every 6 hours (`SCAN_HOURS`) the bot re-checks your watchlist
+only. if a watched code flips from taken to available, it posts
+in your alert channel:
 
-2,027 built-in words in `dictionary.py`, in 9 categories:
+> `aura` is available now.
+> server settings > vanity url
 
-- **short** (219) — everyday common words
-- **gaming** (842) — arena, clutch, loot, raid, squad, stealth…
-- **money** (156) — asset, bull, cash, crypto, profit, vault…
-- **social** (169) — viral, clout, famous, hype, meme, stan…
-- **clean** (74) — nature / calm / brandable nouns
-- **names** (300) — first names and nicknames, 4–5 letters
-- **trending** (79) — Dec 2026 slang seed: rizz, gyat, slay…
-- **brand** (56) — pronounceable brand-style words
-- **extra** (132) — sports, music, tech, adjectives
+every 1 hour (`TRENDING_HOURS`) it runs a trending scan — top 20
+trending cool words, checked live — and updates the live board
+with anything newly available.
 
-No slurs, no trademarked brand names, no Discord reserved words.
-Add your own with `!vanity add <word>` — those are stored in
-`data/vanity.db` and are yours, not shared.
-
-## How the background checks work
-
-Every 6 hours (change with the `SCAN_HOURS` variable) the bot
-re-checks **your watchlist only** — never the whole dictionary,
-because that would get rate-limited. If a watched code flips from
-Taken to Available, it posts in your alert channel (set with
-`!vanity setup #channel`, or the channel where you ran
-`!vanity watch`):
-
-> **`aura` is AVAILABLE now.**
-> Claim it yourself in Discord: Server Settings > Vanity URL
-> (needs a Level 3 boosted server).
-
-Every 6 hours (change with `TRENDING_HOURS`) it also runs an
-automatic trending scan — top 20 trending words, checked live —
-and alerts about newly available ones it has not already told
-you about in the last 24 hours.
-
-Then go claim it fast, by hand, in the Discord app. The bot will
+then go claim it fast, by hand, in the discord app. the bot will
 not do it for you — that is the whole point.
 
-## Files
+## files
 
-| File | What it is |
+| file | what it is |
 |---|---|
-| `bot.py` | The bot: prefix + slash commands, background tasks |
-| `checker.py` | Invite lookup, 200 / 404 / 429 handling, validation, RateLimiter, CheckCache |
-| `trending.py` | Trending engine: live sources, extraction, scoring, candidate generation, cache |
-| `scoring.py` | Brandability scoring (0–100) + pronounceability |
-| `dictionary.py` | The 2,027-word built-in dictionary, by category |
-| `data.py` | SQLite Store + v1 JSON helpers (watchlist, history, stats, settings) |
-| `data/vanity.db` | Created on first run — your watchlist + history live here |
-| `test_vanitywatch.py` | Offline tests (mocked HTTP, no live Discord calls) |
-| `LICENSE` | Apache License 2.0 |
-| `requirements.txt` | discord.py 2.7.1, aiohttp 3.14.5 — pinned, tested |
-| `runtime.txt` | Python 3.12 for Railway / Nixpacks |
-| `.gitignore` | Keeps `.env`, `data/*.json` and `data/*.db` out of GitHub |
-| `Procfile` / `railway.json` | Railway worker setup — `python bot.py`, no port needed |
-| `.env.example` | The variables you need — copy the names, not the values |
+| `bot.py` | the bot: prefix + slash commands, views, live board |
+| `embeds.py` | embed style + paged view + live board builder |
+| `checker.py` | invite lookup, 200 / 404 / 429 handling, rate limiter |
+| `trending.py` | trending engine, 4-6 letters only |
+| `scoring.py` | cool score, 0-100 |
+| `dictionary.py` | the 547-word cool list |
+| `data.py` | sqlite store + 24h dedup |
+| `data/vanity.db` | created on first run — watchlist + history live here |
+| `test_vanitywatch.py` | offline tests (mocked http, no live discord calls) |
+| `LICENSE` | apache license 2.0 |
+| `requirements.txt` | discord.py 2.7.1, aiohttp 3.14.5 — pinned |
+| `runtime.txt` | python 3.12 for railway / nixpacks |
+| `.gitignore` | keeps `.env`, `data/*.json` and `data/*.db` out of github |
+| `procfile` / `railway.json` | railway worker setup — `python bot.py`, no port needed |
+| `.env.example` | the variables you need — copy the names, not the values |
 
-## Tests
+## tests
 
-83 offline tests, all passing:
+58 offline tests, all passing:
 
 ```
 python test_vanitywatch.py
 ```
 
-They cover: checker maps 200 → Taken, 404 → Available,
-429 → Rate-limited (with Retry-After from the body or the header),
-validation rejects bad codes (including the 4–5 letter rule),
-rate limiter pacing + exponential backoff, check-cache hits and
-expiry, trending extraction (4–5 letters only, strips punctuation
-and numbers, drops stopwords), trend scoring and seed boost,
-offline fallback when every source fails, brandability scoring,
-candidate generation (pronounceable only, no gibberish stems),
-the dictionary (2,027 words, no duplicates, all 4–5 letters,
-no reserved words), watchlist add / remove / max-25 /
-save-and-load (both the v1 dict helpers and the SQLite Store),
-history, stats, settings, trending cache, and scan throttling
-(capped at 60 per run).
+they cover: cool list (400+ words, 4-6 letters, no dupes, no
+tripled letters, no corny words), trending extraction (4-6 only),
+cool scoring, checker mapping (200 = taken, 404 = available,
+429 = rate-limited), rate limiter + cache, paged view
+(25 items = 3 pages of 10/10/5), live board build, dedup
+(skip words checked in the last 24h), rotation, and the exact
+core command list (10 commands, no removed ones).
 
 ---
 
-## Deploy — phone-first, no computer needed
+## deploy — phone-first, no computer needed
 
-You only need your iPhone. No terminal, no git commands.
-Do it in this order: Discord first, then GitHub, then Railway.
+you only need your iphone. no terminal, no git commands.
+do it in this order: discord first, then github, then railway.
 
-### Step 1 — Make the bot on Discord (5 minutes)
+### step 1 — make the bot on discord (5 minutes)
 
-1. On your phone, open Safari and go to **discord.com/developers**
-   (tap "Desktop Site" in Safari if the page looks broken — tap the
-   `aA` button in the address bar, then **Request Desktop Website**).
-2. **New Application** → name it `VanityWatch` → **Create**.
-3. Left menu → **Bot** → **Reset Token** → copy the token.
-   This is the ONLY secret. Never paste it in a chat or a file.
-4. On the same Bot page, turn on **Message Content Intent**
-   (needed for `!` commands). Slash commands work without it,
-   but the prefix commands need it.
-5. Left menu → **OAuth2 → URL Generator** → scope `bot` →
-   permissions: Send Messages, Embed Links, Read Message History.
-   Copy the link, open it, pick your server, authorize.
-   (Or use Administrator if it is your own private server.)
+1. on your phone, open safari and go to **discord.com/developers**
+   (tap "desktop site" in safari if the page looks broken — tap the
+   `aA` button in the address bar, then **request desktop website**).
+2. **new application** → name it `vanitywatch` → **create**.
+3. left menu → **bot** → **reset token** → copy the token.
+   this is the only secret. never paste it in a chat or a file.
+4. on the same bot page, turn on **message content intent**
+   (needed for `!` commands). slash commands work without it,
+   but the prefix commands need it. if this is off, the bot
+   crashes on startup with `privilegedintentsrequired`.
+5. left menu → **oauth2 → url generator** → scope `bot` →
+   permissions: send messages, embed links, read message history.
+   copy the link, open it, pick your server, authorize.
+   (or use administrator if it is your own private server.)
 
-### Step 2 — Put the code on GitHub (5 minutes)
+### step 2 — put the code on github (5 minutes)
 
-1. In the GitHub app, make a new **private** repo called
-   `vanitywatch` (or any name).
-2. Upload all the files from this zip into it (GitHub app →
-   repo → **Add file → Upload files**). Do NOT upload a real
+1. in the github app, open your `vanitywatch` repo.
+2. upload all the files from this zip into it (github app →
+   repo → **add file → upload files**). do not upload a real
    token — there is no token in these files.
-3. Make sure `LICENSE` is in the repo root — that is what makes
-   the Apache 2.0 license apply to the project.
+3. make sure `LICENSE` is in the repo root — that is what makes
+   the apache 2.0 license apply to the project.
 
-### Step 3 — Deploy on Railway (5 minutes)
+### step 3 — deploy on railway (5 minutes)
 
-1. Open **railway.app** in Safari → **New Project** →
-   **Deploy from GitHub repo** → pick your `vanitywatch` repo.
-2. Railway will detect Python and use `Procfile` / `railway.json`
-   (`worker: python bot.py`). No port needed.
-3. Tap the service → **Variables** → add:
-   - `DISCORD_TOKEN` = the token from Step 1
+1. open **railway.app** in safari → **new project** →
+   **deploy from github repo** → pick your `vanitywatch` repo.
+2. railway will detect python and use `procfile` / `railway.json`
+   (`worker: python bot.py`). no port needed.
+3. tap the service → **variables** → add:
+   - `DISCORD_TOKEN` = the token from step 1
    - `SCAN_HOURS` = `6` (optional)
-   - `TRENDING_HOURS` = `6` (optional)
+   - `TRENDING_HOURS` = `1` (optional)
    - `DATA_DIR` = `data` (optional; set to `/data` if you add a
-     Railway volume so `vanity.db` survives redeploys)
-4. **Deploy.** Check the logs: you should see
-   `VanityWatch v2 is online as VanityWatch#...`.
-5. In your server, try `!vanity trending` and `/vanity stats`.
+     railway volume so `vanity.db` survives redeploys)
+4. **deploy.** check the logs: you should see
+   `vanitywatch v2.4 is online as vanitywatch#...`.
+5. in your server, try `!vanity cool` and `/vanity stats`.
+6. run `!vanity setup #alerts` to get the live board.
 
-### Step 4 — Claim a code (by hand, when one shows Available)
+### step 4 — claim a code (by hand, when one shows available)
 
-1. When the bot says a code is **AVAILABLE**, open the Discord
-   app → your server → **Server Settings → Vanity URL**.
-2. Type the code and save. Your server must be **Level 3
-   boosted** or Discord will not let you set a vanity URL.
-3. The bot never does this step. If anyone offers you a bot
-   that claims vanities for you, it is a selfbot — Discord
-   bans accounts for it. VanityWatch is a tracker, not a sniper.
+1. when the bot says a code is **available**, open the discord
+   app → your server → **server settings → vanity url**.
+2. type the code and save. your server must be **level 3
+   boosted** or discord will not let you set a vanity url.
+3. the bot never does this step. if anyone offers you a bot
+   that claims vanities for you, it is a selfbot — discord
+   bans accounts for it. vanitywatch is a tracker, not a sniper.
 
-### Railway notes
+### railway notes
 
-- Railway's disk is ephemeral unless you add a volume: add one
+- railway's disk is ephemeral unless you add a volume: add one
   mounted at `/data` and set `DATA_DIR=/data` so your watchlist
   and history survive redeploys.
-- The bot only needs the worker — no web port, no domain.
-- If logs show rate-limit messages, that is normal: the bot
-  backs off on its own. Do not run `!vanity scan4` ten times
-  in a row — the per-guild cooldown (2 minutes) is there to
-  protect the bot from Discord rate limits.
+- the bot only needs the worker — no web port, no domain.
+- if logs show rate-limit messages, that is normal: the bot
+  backs off on its own. do not run `!vanity cool` ten times
+  in a row — the per-guild cooldown (1 minute) is there to
+  protect the bot from discord rate limits.
