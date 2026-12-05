@@ -21,6 +21,9 @@ Tables:
     stats           key, value              (checks_done, ...)
     settings        key, value              (alert_channel_id, ...)
     trending_cache  key, payload, cached_at (1-hour trending cache)
+    checked_words   code, status, checked_at (v2.3: dedup — every
+                    invite check is logged so trending/scan runs
+                    can skip words already checked in the last 24h)
 
 If SQLite cannot be opened (read-only disk, etc.) the Store falls
 back to the v1 JSON file <DATA_DIR>/vanity.json with the same
@@ -147,6 +150,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 CREATE TABLE IF NOT EXISTS trending_cache (
     key TEXT PRIMARY KEY, payload TEXT, cached_at REAL
+);
+CREATE TABLE IF NOT EXISTS checked_words (
+    code TEXT PRIMARY KEY, status TEXT, checked_at REAL
 );
 """
 
@@ -335,6 +341,39 @@ class Store:
         items = list(self._state.get("history", []))
         items.sort(key=lambda item: item.get("found_at", 0), reverse=True)
         return items[:limit]
+
+    # -- checked words (v2.3 dedup) ---------------------------------------
+    def record_checked(self, code, status="unknown"):
+        """Log that `code` was checked (any result), with a timestamp.
+
+        Trending / scan / unique runs skip codes recorded here in
+        the last 24h. An explicit `!vanity check <code>` still
+        checks immediately — it just also records the check.
+        """
+        now = time.time()
+        if self._use_sqlite:
+            self._conn.execute(
+                "INSERT INTO checked_words VALUES (?, ?, ?) "
+                "ON CONFLICT(code) DO UPDATE SET status=excluded.status, "
+                "checked_at=excluded.checked_at",
+                (code, status, now))
+            self._conn.commit()
+        else:
+            checked = self._state.setdefault("checked_words", {})
+            checked[code] = {"status": status, "checked_at": now}
+            self._save_json()
+
+    def recently_checked(self, hours=24):
+        """Set of codes checked in the last `hours` hours."""
+        cutoff = time.time() - hours * 3600
+        if self._use_sqlite:
+            rows = self._conn.execute(
+                "SELECT code FROM checked_words WHERE checked_at >= ?",
+                (cutoff,)).fetchall()
+            return {row[0] for row in rows}
+        checked = self._state.get("checked_words", {})
+        return {code for code, info in checked.items()
+                if info.get("checked_at", 0) >= cutoff}
 
     # -- stats -------------------------------------------------------------
     def bump_stat(self, key, amount=1):

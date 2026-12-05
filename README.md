@@ -1,4 +1,4 @@
-# VanityWatch v2 — Discord vanity tracker with trending
+# VanityWatch v2.3 — Discord vanity tracker with unique wild words
 
 VanityWatch checks if a server vanity looks **taken or available**,
 finds **trending 4-5 letter words** and checks if *they* are
@@ -22,7 +22,25 @@ carries the Apache header (`Copyright 2026 jonahxk8`).
 
 ---
 
-## What is new in v2
+## What is new in v2.3
+
+- **Unique / wild words** — 704 real, uncommon 6-10 letter words
+  (leftover, wildfire, moonlight, midnight, stardust, blackout,
+  daydream, thunder, sunset, waterfall, phoenix, renegade...).
+  New commands: `!vanity unique`, `!vanity wild`, `!vanity scanunique`.
+- **Gibberish combos REMOVED.** v2 suggested padded stems like
+  "middd" (it was even in the seed list). v2.3 suggestions are
+  REAL WORDS ONLY — a word in the dictionary / unique list, or a
+  real compound of two real words (wild + fire = wildfire).
+  Anything else is never suggested.
+- **Trending pulls 4-9 letter words now** (was 4-5), so longer
+  real words can trend too.
+- **No more same words every time.** Trending, scan and unique
+  runs skip words already checked in the last 24h, and the unique
+  list rotates per run — repeat runs surface NEW words.
+  Each run reports how many words were new vs already seen.
+
+## What was new in v2
 
 - **Trending engine** (`trending.py`) — pulls live trending words
   from Google Trends (daily RSS), Reddit r/popular + r/all,
@@ -64,7 +82,10 @@ carries the Apache header (`Copyright 2026 jonahxk8`).
 | Command | What it does |
 |---|---|
 | `!vanity help` | Full list, and how claiming works |
-| `!vanity trending [4\|5\|both] [limit]` | **Main new command** — trending words, checked live, ranked by trend + brand score |
+| `!vanity unique [limit]` | **Main new command (v2.3)** — unique 6-10 letter words, checked live, ranked by uniqueness + brand |
+| `!vanity wild [limit]` | Same as unique, shuffled differently every run |
+| `!vanity scanunique` | Scan the unique list in batches (max 60 per run) |
+| `!vanity trending [4\|5\|long\|both] [limit]` | Trending words (4-9 letters), checked live, ranked by trend + brand score |
 | `!vanity trending4` / `!vanity trending5` | Trending 4-letter / 5-letter words only |
 | `!vanity scan4` / `!vanity scan5` | Scan the full 4- or 5-letter dictionary in batches (max 60 per run) |
 | `!vanity check <code>` | Check one code right now — Taken / Available / Rate-limited |
@@ -80,11 +101,14 @@ carries the Apache header (`Copyright 2026 jonahxk8`).
 | `!vanity history` | Last available finds with timestamps |
 
 Slash equivalents: `/vanity check`, `/vanity trending`,
-`/vanity stats`, `/vanity help`.
+`/vanity unique`, `/vanity stats`, `/vanity help`.
 
 Examples:
 
 ```
+!vanity unique
+!vanity wild
+!vanity scanunique
 !vanity trending
 !vanity trending 5 30
 !vanity trending4
@@ -133,7 +157,8 @@ only. Trending and scan commands only check 4–5 letter codes.
    slang-seed words.
 4. Combined rank = 60% trend + 40% brandability. Shorter wins ties.
 5. Availability is checked live, 1 per ~2s, max 60 per run.
-   Available first, taken listed for reference.
+   Available first, taken listed for reference. Words checked
+   in the last 24h are skipped, so a repeat run shows new words.
 6. Results are cached for 1 hour, so running `!vanity trending`
    twice in a row does not re-fetch everything.
 

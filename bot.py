@@ -11,16 +11,24 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""VanityWatch v2 — Discord vanity availability TRACKER. Not a sniper.
+"""VanityWatch v2.3 — Discord vanity availability TRACKER. Not a sniper.
 
 What it does:
 - Checks if a vanity / invite code looks taken or available, using
   the public invite lookup (GET /api/v10/invites/<code>).
-- Finds TRENDING 4-5 letter words (Google Trends, Reddit, Urban
+v2.3: finds UNIQUE / WILD words too — 700+ real, uncommon
+6-10 letter words (leftover, wildfire, moonlight, midnight,
+stardust, blackout, daydream). No gibberish combos anymore:
+suggestions are REAL WORDS ONLY, never padded stems like
+"middd". Trending pulls 4-9 letter words, and trending/scan
+runs skip words already checked in the last 24h, so repeated
+runs surface new words instead of the same list every time.
+- Finds TRENDING words (Google Trends, Reddit, Urban
   Dictionary, Hacker News — no paid keys) and checks if they are
   available as discord.gg/<code>.
 - Watches up to 25 codes and pings you when one flips to Available.
-- Scans its built-in dictionary of 2,000+ 4-5 letter words.
+- Scans its built-in dictionary of 2,000+ 4-5 letter words plus
+  700+ unique 6-10 letter words.
 
 What it NEVER does:
 - No auto-claim, no auto-sniping, no setting a vanity URL.
@@ -33,6 +41,7 @@ Licensed under the Apache License, Version 2.0 — see LICENSE.
 """
 
 import asyncio
+import datetime
 import json
 import os
 import time
@@ -64,11 +73,21 @@ from dictionary import (
     all_words,
     category_list,
     count_by_length,
+    count_unique,
+    unique_words,
     words_for,
     words_of_length,
 )
-from scoring import brand_score
-from trending import TrendingEngine, generate_candidates, offline_trending
+from scoring import brand_score, uniqueness_score
+from trending import (
+    DEFAULT_LENGTHS,
+    TrendingEngine,
+    filter_recently_checked,
+    generate_candidates,
+    offline_trending,
+    rank_unique_words,
+    rotate_unique_list,
+)
 
 TOKEN = os.environ.get("DISCORD_TOKEN")
 DATA_DIR = os.environ.get("DATA_DIR", "data")
@@ -79,7 +98,7 @@ CLAIM_NOTE = (
     "Claim it yourself: Server Settings > Vanity URL "
     "(needs a Level 3 boosted server). VanityWatch never claims anything."
 )
-FOOTER = "VanityWatch v2 — tracker only, never claims. " + CLAIM_NOTE
+FOOTER = "VanityWatch v2.3 — tracker only, never claims. " + CLAIM_NOTE
 
 STATUS_EMOJI = {
     TAKEN: "Taken",
@@ -131,6 +150,7 @@ async def _check_many(session, codes):
         status, _retry = await check_code_cached(
             session, code, cache=check_cache, limiter=limiter)
         store.bump_stat("checks_done")
+        store.record_checked(code, status)  # v2.3 dedup: log every check
         if status == RATE_LIMITED:
             store.bump_stat("rate_limited")
             rate_limited = True
@@ -170,7 +190,7 @@ def _parse_trending_args(args):
 
     Accepts: 4 | 5 | both | <category> | <limit> in any order-ish.
     """
-    lengths = (4, 5)
+    lengths = DEFAULT_LENGTHS  # v2.3: trending pulls 4-9 letters
     limit = 20
     category = None
     for arg in args:
@@ -180,7 +200,11 @@ def _parse_trending_args(args):
         elif low in ("5", "five"):
             lengths = (5,)
         elif low in ("both", "all", "45"):
-            lengths = (4, 5)
+            lengths = DEFAULT_LENGTHS
+        elif low in ("long", "unique", "wild"):
+            lengths = (6, 7, 8, 9)
+            if low in ("unique", "wild"):
+                category = "unique"
         elif low in CATEGORIES:
             category = low
         elif low.isdigit():
@@ -192,7 +216,7 @@ def _parse_trending_args(args):
 
 @bot.event
 async def on_ready():
-    print(f"VanityWatch v2 is online as {bot.user} (tracker only, no claiming)")
+    print(f"VanityWatch v2.3 is online as {bot.user} (tracker only, no claiming)")
     try:
         synced = await bot.tree.sync()
         print(f"Synced {len(synced)} slash commands")
@@ -252,16 +276,17 @@ async def trending_scan():
     await bot.wait_until_ready()
     async with aiohttp.ClientSession(trust_env=True) as session:
         ranked, live = await engine.get_trending(
-            session, limit=20, lengths=(4, 5))
+            session, limit=20, lengths=DEFAULT_LENGTHS)
     if not ranked:
         return
     store.set_setting("last_trending_at", str(int(time.time())))
     store.set_setting("last_trending_live", "live" if live else "offline")
     store.set_setting("last_trending_count", str(len(ranked)))
-    # Skip codes we already alerted about in the last 24h.
-    recent = {item["code"] for item in store.history(limit=100)
-              if time.time() - item.get("found_at", 0) < 86400}
-    codes = [item["word"] for item in ranked]
+    # v2.3 dedup: skip anything checked in the last 24h, not just
+    # things we already alerted about.
+    recent = store.recently_checked(hours=24)
+    codes, _seen = filter_recently_checked(
+        [item["word"] for item in ranked], recent)
     async with aiohttp.ClientSession(trust_env=True) as session:
         results, _limited = await _check_many(session, codes)
     available = [code for code, status in results
@@ -279,9 +304,10 @@ async def trending_scan():
 async def vanity(ctx):
     """VanityWatch commands. Try `!vanity help`."""
     await ctx.send(
-        "VanityWatch v2 — tracker only, it never claims anything.\n"
-        "Try `!vanity help` for the full list, or "
-        "`!vanity trending` for trending 4-5 letter words."
+        "VanityWatch v2.3 — tracker only, it never claims anything.\n"
+        "Try `!vanity help` for the full list, `!vanity unique` for "
+        "unique wild words like leftover / wildfire, or "
+        "`!vanity trending` for trending words."
     )
 
 
@@ -289,13 +315,17 @@ async def vanity(ctx):
 async def vanity_help(ctx):
     counts = count_by_length()
     await ctx.send(
-        "**VanityWatch v2 — tracker only**\n"
+        "**VanityWatch v2.3 — tracker only**\n"
         "It checks if a vanity looks taken or available, finds "
-        "trending 4-5 letter words, and pings you when a watched "
-        "one frees up. You claim it yourself:\n"
+        "unique wild words and trending words, and pings you when a "
+        "watched one frees up. You claim it yourself:\n"
         "Server Settings > Vanity URL (needs a Level 3 boosted server).\n\n"
-        "**Trending (new in v2):**\n"
-        "`!vanity trending [4|5|both] [limit]` — trending words, checked live\n"
+        "**Unique / wild (new in v2.3) — real words only, no gibberish:**\n"
+        "`!vanity unique [limit]` — unique 6-10 letter words, checked live\n"
+        "`!vanity wild [limit]` — same, shuffled differently each run\n"
+        "`!vanity scanunique` — scan the unique list in batches\n\n"
+        "**Trending:**\n"
+        "`!vanity trending [4|5|long|both] [limit]` — trending words, checked live\n"
         "`!vanity trending4` / `!vanity trending5` — shortcuts\n"
         "`!vanity scan4` / `!vanity scan5` — scan the full 4- or 5-letter list\n\n"
         "**Checking & watching:**\n"
@@ -311,10 +341,13 @@ async def vanity_help(ctx):
         "`!vanity history` — last available finds\n"
         "`!vanity alerts` — where alerts go\n"
         "`!vanity setup #channel` — set the alert channel\n\n"
-        f"Dictionary: {len(all_words())} words "
-        f"({counts['4']} x 4-letter, {counts['5']} x 5-letter). "
-        "Categories: " + ", ".join(CATEGORIES) + "\n"
-        "Codes are lowercase, 2-32 chars, letters / numbers / `-` / `_` only."
+        f"Dictionary: {len(all_words())} short words "
+        f"({counts['4']} x 4-letter, {counts['5']} x 5-letter) + "
+        f"{count_unique()} unique 6-10 letter words. "
+        "Categories: " + ", ".join(CATEGORIES) + ", unique\n"
+        "Codes are lowercase, 2-32 chars, letters / numbers / `-` / `_` only.\n"
+        "Trending and scan runs skip words checked in the last 24h, "
+        "so repeated runs show you NEW words instead of the same list."
     )
 
 
@@ -331,6 +364,7 @@ async def vanity_check(ctx, code: str = None):
         status, retry_after = await check_code_cached(
             session, clean, cache=check_cache, limiter=limiter)
     store.bump_stat("checks_done")
+    store.record_checked(clean, status)  # v2.3 dedup
     if status == TAKEN:
         await ctx.send(f"`{clean}` — **Taken**.")
     elif status == AVAILABLE:
@@ -409,11 +443,13 @@ async def vanity_list(ctx):
 
 async def _run_trending(ctx, lengths, limit):
     """Shared body for !vanity trending / trending4 / trending5."""
+    label = (f"{lengths[0]}-{lengths[-1]} letter"
+             if len(lengths) > 1 else f"{lengths[0]}-letter")
     await ctx.send(
-        f"Pulling trending {lengths[0]}-letter"
-        + (f" and {lengths[1]}-letter" if len(lengths) > 1 else "")
-        + f" words and checking the top {limit} live — "
-        "about 2 seconds per check, so give it a moment.")
+        f"Pulling trending {label} words and checking the top "
+        f"{limit} live — about 2 seconds per check, so give it a "
+        "moment. Words checked in the last 24h are skipped, so "
+        "you see new ones.")
     async with aiohttp.ClientSession(trust_env=True) as session:
         ranked, live = await engine.get_trending(
             session, limit=limit, lengths=lengths)
@@ -425,7 +461,13 @@ async def _run_trending(ctx, lengths, limit):
     store.set_setting("last_trending_at", str(int(time.time())))
     store.set_setting("last_trending_live", "live" if live else "offline")
     store.set_setting("last_trending_count", str(len(ranked)))
-    codes = [item["word"] for item in ranked]
+    # v2.3 dedup: skip words already checked in the last 24h, so a
+    # repeat run shows NEW words instead of the same list.
+    recent = store.recently_checked(hours=24)
+    fresh_codes, already_seen = filter_recently_checked(
+        [item["word"] for item in ranked], recent)
+    ranked = [item for item in ranked if item["word"] in fresh_codes]
+    codes = fresh_codes
     to_check, skipped = limit_scan(codes)
     async with aiohttp.ClientSession(trust_env=True) as session:
         results, rate_limited = await _check_many(session, to_check)
@@ -434,8 +476,9 @@ async def _run_trending(ctx, lengths, limit):
                  if by_code.get(item["word"]) == AVAILABLE]
     taken = [item for item in ranked
              if by_code.get(item["word"]) == TAKEN]
-    lines = [f"**Trending 4-5 letter words** ({source_note}, "
-             f"top {len(to_check)} checked):"]
+    lines = [f"**Trending {label} words** ({source_note}, "
+             f"top {len(to_check)} checked, "
+             f"{len(already_seen)} already checked in the last 24h skipped):"]
     if available:
         lines.append("\n**AVAILABLE — claim by hand if you want one:**")
         for item in available:
@@ -460,10 +503,13 @@ async def _run_trending(ctx, lengths, limit):
     if rate_limited:
         lines.append("\nStopped early — Discord rate-limited me. "
                      "Try again later.")
-    # Brandable combos from the trending stems, unchecked.
+    # Real-word combos from the trending stems, unchecked.
+    # v2.3: generate_candidates returns REAL WORDS ONLY — no
+    # padded stems, no "middd". A combo is only suggested if it
+    # is a real word (or a real compound like wildfire).
     combos = generate_candidates(codes[:10], limit=10)
     if combos:
-        lines.append("\n**Brandable combos from these trends "
+        lines.append("\n**Real-word combos from these trends "
                      "(check with `!vanity check <code>`):**")
         lines.append(", ".join(f"`{c}`" for c in combos))
     await _send_paged(ctx, "Trending", lines)
@@ -473,6 +519,9 @@ async def _run_trending(ctx, lengths, limit):
 @commands.cooldown(1, 60, commands.BucketType.guild)
 async def vanity_trending(ctx, *args):
     lengths, limit, category = _parse_trending_args(args)
+    if category == "unique":
+        await _run_unique(ctx, limit, shuffle=False)
+        return
     if category is not None:
         words = words_for(category)
         await ctx.send(
@@ -498,6 +547,12 @@ async def vanity_trending5(ctx, limit: int = 20):
 
 async def _run_scan_length(ctx, length):
     words = words_of_length(length)
+    # v2.3 dedup: filter out words checked in the last 24h BEFORE
+    # capping at 60, so a repeat run moves on to the next batch
+    # instead of re-checking the same first 60.
+    recent = store.recently_checked(hours=24)
+    fresh, already_seen = filter_recently_checked(words, recent)
+    words = fresh
     to_check, skipped = limit_scan(words)
     await ctx.send(
         f"Scanning **{length}-letter words** — {len(to_check)} of "
@@ -514,8 +569,11 @@ async def _run_scan_length(ctx, length):
     else:
         lines = [f"Checked {len(to_check)} {length}-letter words — "
                  "none looked available."]
+    if already_seen:
+        lines.append(f"\nSkipped {len(already_seen)} words already "
+                     "checked in the last 24h — new words this run.")
     if skipped:
-        lines.append(f"\nSkipped {skipped} words — max "
+        lines.append(f"Skipped {skipped} words — max "
                      f"{MAX_CHECKS_PER_SCAN} per scan. Run it again "
                      "later for the next batch.")
     if rate_limited:
@@ -539,6 +597,9 @@ async def vanity_scan5(ctx):
 @vanity.command(name="scan")
 @commands.cooldown(1, 120, commands.BucketType.guild)
 async def vanity_scan(ctx, category: str = None):
+    if category and category.lower() == "unique":
+        await _run_scan_unique(ctx)
+        return
     if category and category.lower() not in CATEGORIES:
         await ctx.send(
             f"No category called `{category}`. Categories: "
@@ -547,6 +608,9 @@ async def vanity_scan(ctx, category: str = None):
         )
         return
     words = words_for(category)
+    recent = store.recently_checked(hours=24)
+    fresh, already_seen = filter_recently_checked(words, recent)
+    words = fresh
     to_check, skipped = limit_scan(words)
     label = category.lower() if category else "all categories"
     await ctx.send(
@@ -563,11 +627,145 @@ async def vanity_scan(ctx, category: str = None):
         lines.append(f"\n{CLAIM_NOTE}")
     else:
         lines = [f"Checked {len(to_check)} words in **{label}** — none looked available."]
+    if already_seen:
+        lines.append(f"Skipped {len(already_seen)} words already "
+                     "checked in the last 24h — new words this run.")
     if skipped:
         lines.append(f"Skipped {skipped} words — max {MAX_CHECKS_PER_SCAN} per scan.")
     if rate_limited:
         lines.append("Stopped early — Discord rate-limited me. Try again later.")
     await _send_paged(ctx, "Scan", lines)
+
+
+
+# --- unique / wild words (v2.3) ---------------------------------------------
+
+async def _run_unique(ctx, limit, shuffle=False):
+    """Shared body for !vanity unique / !vanity wild.
+
+    Rotates the unique list per run (date + run counter, or a fresh
+    shuffle for `wild`), skips words checked in the last 24h, then
+    checks the top `limit` live. Available first, ranked by
+    uniqueness + brandability.
+    """
+    limit = max(1, min(int(limit), MAX_CHECKS_PER_SCAN))
+    words = unique_words()
+    if shuffle:
+        # `wild`: a fresh shuffle every time.
+        rotated = rotate_unique_list(words, seed=str(time.time()))
+    else:
+        # `unique`: deterministic rotation — same day + run number
+        # gives the same order, the next run moves on.
+        try:
+            run_no = int(store.get_setting("unique_run_count", "0") or 0) + 1
+        except ValueError:
+            run_no = 1
+        store.set_setting("unique_run_count", str(run_no))
+        seed = f"{datetime.date.today().isoformat()}#{run_no}"
+        rotated = rotate_unique_list(words, seed=seed)
+    recent = store.recently_checked(hours=24)
+    fresh, already_seen = filter_recently_checked(rotated, recent)
+    ranked = rank_unique_words(fresh, limit=limit)
+    codes = [item["word"] for item in ranked]
+    to_check, skipped = limit_scan(codes)
+    await ctx.send(
+        f"Checking **unique wild words** — {len(to_check)} new ones "
+        f"this run ({len(already_seen)} already checked in the last "
+        "24h skipped), about 2 seconds per check. Real words only — "
+        "leftover, wildfire, moonlight, that kind of word.")
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        results, rate_limited = await _check_many(session, to_check)
+    by_code = dict(results)
+    available = [item for item in ranked
+                 if by_code.get(item["word"]) == AVAILABLE]
+    taken = [item for item in ranked
+             if by_code.get(item["word"]) == TAKEN]
+    lines = [f"**Unique wild words** ({len(to_check)} new checked):"]
+    if available:
+        lines.append("\n**AVAILABLE — claim by hand if you want one:**")
+        for item in available:
+            lines.append(
+                f"- `{item['word']}` — uniqueness {item['uniqueness']}, "
+                f"brand {item['brand_score']}/100")
+        lines.append(f"\n{CLAIM_NOTE}")
+    else:
+        lines.append("\nNo available finds in this batch — all taken "
+                     "or unchecked. Run it again for the next batch.")
+    if taken:
+        lines.append("\n**Taken (for reference):**")
+        for item in taken[:10]:
+            lines.append(
+                f"- `{item['word']}` — uniqueness {item['uniqueness']}, "
+                f"brand {item['brand_score']}/100")
+        if len(taken) > 10:
+            lines.append(f"- ...and {len(taken) - 10} more taken")
+    if skipped:
+        lines.append(f"\nSkipped {skipped} words — max "
+                     f"{MAX_CHECKS_PER_SCAN} per run.")
+    if rate_limited:
+        lines.append("\nStopped early — Discord rate-limited me. "
+                     "Try again later.")
+    await _send_paged(ctx, "Unique", lines)
+
+
+async def _run_scan_unique(ctx):
+    """Scan the unique list in batches, skipping recently checked."""
+    words = unique_words()
+    try:
+        run_no = int(store.get_setting("unique_run_count", "0") or 0) + 1
+    except ValueError:
+        run_no = 1
+    store.set_setting("unique_run_count", str(run_no))
+    seed = f"{datetime.date.today().isoformat()}#scan{run_no}"
+    rotated = rotate_unique_list(words, seed=seed)
+    recent = store.recently_checked(hours=24)
+    fresh, already_seen = filter_recently_checked(rotated, recent)
+    to_check, skipped = limit_scan(fresh)
+    await ctx.send(
+        f"Scanning **unique wild words** — {len(to_check)} new ones "
+        f"of {len(words)} ({len(already_seen)} already checked in "
+        "the last 24h skipped), about 2 seconds per check. "
+        "I will only report the available ones.")
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        results, rate_limited = await _check_many(session, to_check)
+    available = [code for code, status in results if status == AVAILABLE]
+    if available:
+        lines = [f"**Available unique words "
+                 f"({len(available)} of {len(to_check)} checked):**"]
+        lines += [f"- `{w}` (uniqueness {uniqueness_score(w)}, "
+                  f"brand {brand_score(w)}/100)" for w in available]
+        lines.append(f"\n{CLAIM_NOTE}")
+    else:
+        lines = [f"Checked {len(to_check)} unique words — "
+                 "none looked available. Run it again for the next batch."]
+    if already_seen:
+        lines.append(f"\nSkipped {len(already_seen)} words already "
+                     "checked in the last 24h.")
+    if skipped:
+        lines.append(f"Skipped {skipped} words — max "
+                     f"{MAX_CHECKS_PER_SCAN} per scan.")
+    if rate_limited:
+        lines.append("\nStopped early — Discord rate-limited me. "
+                     "Try again later.")
+    await _send_paged(ctx, "Scan unique", lines)
+
+
+@vanity.command(name="unique")
+@commands.cooldown(1, 60, commands.BucketType.guild)
+async def vanity_unique(ctx, limit: int = 20):
+    await _run_unique(ctx, limit, shuffle=False)
+
+
+@vanity.command(name="wild")
+@commands.cooldown(1, 60, commands.BucketType.guild)
+async def vanity_wild(ctx, limit: int = 20):
+    await _run_unique(ctx, limit, shuffle=True)
+
+
+@vanity.command(name="scanunique")
+@commands.cooldown(1, 120, commands.BucketType.guild)
+async def vanity_scanunique(ctx):
+    await _run_scan_unique(ctx)
 
 
 @vanity.command(name="setup")
@@ -620,7 +818,9 @@ async def vanity_stats(ctx):
         f"Watchlist: **{store.watchlist_size()}/{MAX_WATCHLIST}**\n"
         f"Custom words: **{len(store.custom_words())}**\n"
         f"Dictionary: **{len(all_words())}** words "
-        f"({counts['4']} x 4-letter, {counts['5']} x 5-letter)\n"
+        f"({counts['4']} x 4-letter, {counts['5']} x 5-letter) + "
+        f"**{count_unique()}** unique 6-10 letter words\n"
+        f"Checked in the last 24h: **{len(store.recently_checked())}**\n"
         f"Last trending run: {last_run}\n"
         f"Check cache: {len(check_cache._store)} entries "
         "(5-minute TTL)\n"
@@ -664,6 +864,7 @@ async def slash_check(interaction: discord.Interaction, code: str):
         status, retry_after = await check_code_cached(
             session, clean, cache=check_cache, limiter=limiter)
     store.bump_stat("checks_done")
+    store.record_checked(clean, status)  # v2.3 dedup
     if status == TAKEN:
         await interaction.followup.send(f"`{clean}` — **Taken**.")
     elif status == AVAILABLE:
@@ -681,7 +882,7 @@ async def slash_check(interaction: discord.Interaction, code: str):
 
 
 @vanity_slash.command(name="trending",
-                      description="Trending 4-5 letter words, checked live")
+                      description="Trending 4-9 letter words, checked live")
 @app_commands.describe(length="4, 5 or both",
                        limit="How many trending words to check (max 60)")
 @app_commands.choices(length=[
@@ -696,6 +897,15 @@ async def slash_trending(interaction: discord.Interaction,
     limit = max(1, min(limit, MAX_CHECKS_PER_SCAN))
     ctx = await commands.Context.from_interaction(interaction)
     await _run_trending(ctx, lengths, limit)
+
+
+@vanity_slash.command(name="unique",
+                      description="Unique wild words (6-10 letters), checked live")
+@app_commands.describe(limit="How many unique words to check (max 60)")
+async def slash_unique(interaction: discord.Interaction, limit: int = 20):
+    await interaction.response.defer()
+    ctx = await commands.Context.from_interaction(interaction)
+    await _run_unique(ctx, limit, shuffle=False)
 
 
 @vanity_slash.command(name="stats", description="VanityWatch stats")

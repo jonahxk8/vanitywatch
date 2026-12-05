@@ -11,7 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Brandability scoring for 4-5 letter vanity words.
+"""Brandability scoring for vanity words (v2.3: 4-10 letters).
+
+v2.3: brand_score now works for 4-10 letter words, not just 4-5,
+so the unique/wild words (6-10 letters) can be ranked too. The
+4-5 letter scoring is unchanged. Longer words score a little
+lower on length (a 10-letter vanity is harder to remember than
+a 4-letter one), but a great 8-letter word still beats a
+mediocre 4-letter one.
+
 
 A vanity is only worth chasing if a human can say it, spell it
 after hearing it once, and remember it. `brand_score(word)` returns
@@ -68,25 +76,36 @@ def is_pronounceable(word):
     return True
 
 
+def has_tripled_letter(word):
+    """True if any letter appears 3+ times in a row ("middd").
+
+    v2.3: tripled letters are never acceptable in a suggestion.
+    """
+    return bool(re.search(r"(.)\1\1", (word or "").lower()))
+
+
 def brand_score(word):
-    """0-100 brandability score for a 4-5 letter word.
+    """0-100 brandability score for a 4-10 letter word.
 
     100 is a perfect short brand word (e.g. "aura", "nova").
     Below ~40 is hard to say or spell — the trending engine
-    only suggests generated combos scoring 55+.
+    only suggests real words scoring 55+.
     """
     if not isinstance(word, str):
         return 0
     word = word.strip().lower()
-    if len(word) not in (4, 5):
+    if len(word) not in (4, 5, 6, 7, 8, 9, 10):
         return 0
     if not word.isalpha():
+        return 0
+    if has_tripled_letter(word):
         return 0
 
     score = 50.0
 
-    # Length: shorter is better.
-    score += 8 if len(word) == 4 else 4
+    # Length: shorter is better (4-5 scoring unchanged from v2).
+    _LENGTH_BONUS = {4: 8, 5: 4, 6: 2, 7: 0, 8: -2, 9: -4, 10: -6}
+    score += _LENGTH_BONUS[len(word)]
 
     # Vowel ratio: sweet spot 0.35-0.55.
     ratio = vowel_ratio(word)
@@ -124,8 +143,31 @@ def brand_score(word):
         score += 3
 
     # Doubled letters are usually fine ("ll", "ss") but three of
-    # anything is a typo magnet.
-    if re.search(r"(.)\1\1", word):
-        score -= 10
+    # anything is a typo magnet — already rejected above (score 0).
+    return max(0, min(100, int(round(score))))
 
+
+def uniqueness_score(word):
+    """0-100 uniqueness score: how uncommon / wild a word is.
+
+    Longer real words score higher, words from the unique list
+    score higher, and top-100 common words score near zero.
+    Used to rank `!vanity unique` alongside brandability.
+    """
+    if not isinstance(word, str):
+        return 0
+    word = word.strip().lower()
+    if not word.isalpha() or len(word) < 6:
+        return 0
+    try:
+        from dictionary import COMMON_TOP100, UNIQUE_WORDS
+    except Exception:
+        COMMON_TOP100, UNIQUE_WORDS = set(), []
+    if word in COMMON_TOP100:
+        return 0
+    score = 40.0 + (len(word) - 5) * 8.0
+    if word in UNIQUE_WORDS:
+        score += 20
+    if has_tripled_letter(word):
+        return 0
     return max(0, min(100, int(round(score))))
