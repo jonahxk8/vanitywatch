@@ -11,13 +11,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Offline tests for VanityWatch v2.5.
+"""Offline tests for VanityWatch v2.6.
 
 Run:  python test_vanitywatch.py
 All tests run offline — HTTP calls are mocked, no live Discord.
 
+v2.6 focus:
+- only the most popular words: cool list 200-300 words, short
+  list 150-200, every word tier 1-3, no obscure words, ranking
+  puts a more popular word above a less popular one, trending
+  only returns popular words, live board shows top 5 available.
+
 v2.4 focus:
-- cool list only: 400+ words, all 4-6 letters, no dupes, no
+- cool list only: all 4-6 letters, no dupes, no
   tripled letters, no corny words.
 - trending extraction only returns 4-6 letters.
 - no emojis, no hype words in bot output text.
@@ -67,15 +73,20 @@ from data import Store, add_watch, load, remove_watch, save
 from dictionary import (
     COOL_WORDS,
     CORNY_BLOCKLIST,
+    POPULARITY,
     SHORT_WORDS,
     TRENDING_SEED,
     all_words,
     count_by_length,
+    count_by_tier,
     count_cool,
     count_short,
+    is_popular,
     is_real_word,
     is_short_word,
+    popularity_tier,
     short_words,
+    top_popular,
     words_of_length,
 )
 from embeds import (
@@ -86,11 +97,15 @@ from embeds import (
     build_pages,
     make_embed,
     paginate_lines,
+    tier_label,
+    word_lines,
 )
 from scoring import (
     brand_score,
     cool_score,
     has_tripled_letter,
+    popularity_score,
+    popularity_tier as scoring_popularity_tier,
     short_score,
 )
 from trending import (
@@ -176,8 +191,34 @@ class _FakeCtx:
 # --- cool list ---------------------------------------------------------------
 
 class TestCoolList(unittest.TestCase):
-    def test_at_least_400_words(self):
-        self.assertGreaterEqual(len(COOL_WORDS), 400)
+    def test_size_in_popular_range(self):
+        # v2.6: pruned to only the most popular words, 200-300.
+        self.assertGreaterEqual(len(COOL_WORDS), 200)
+        self.assertLessEqual(len(COOL_WORDS), 300)
+
+    def test_every_word_has_popularity_tier(self):
+        for word in COOL_WORDS:
+            self.assertIn(popularity_tier(word), (1, 2, 3), word)
+            self.assertTrue(is_popular(word), word)
+        self.assertEqual(popularity_tier("cipher"), 0)
+        self.assertEqual(popularity_tier("nebula"), 0)
+        self.assertEqual(popularity_tier("middd"), 0)
+
+    def test_no_obscure_words(self):
+        # bookish / rare words pruned in v2.6.
+        for word in ("cipher", "enigma", "nebula", "quasar", "pulsar",
+                     "zenith", "astral", "jaguarundi", "alcove",
+                     "anvil", "aperol", "beaker", "chisel", "daemon",
+                     "grotto", "helix", "kiln", "lathe", "mashup",
+                     "pestle", "phaser", "rivet", "solder"):
+            self.assertNotIn(word, COOL_WORDS, word)
+
+    def test_tier_counts(self):
+        counts = count_by_tier()
+        self.assertEqual(
+            int(counts["1"]) + int(counts["2"]) + int(counts["3"]),
+            len(COOL_WORDS))
+        self.assertGreater(int(counts["1"]), 100)
 
     def test_all_4_5_or_6_letters(self):
         for word in COOL_WORDS:
@@ -232,6 +273,34 @@ class TestCoolList(unittest.TestCase):
         self.assertFalse(is_real_word("leftover"))  # 8 letters, gone in v2.4
         self.assertFalse(is_real_word("middd"))
         self.assertFalse(is_real_word("slay"))
+
+
+# --- popularity ---------------------------------------------------------------
+
+class TestPopularity(unittest.TestCase):
+    def test_tiers_are_1_2_or_3(self):
+        for word, tier in POPULARITY.items():
+            self.assertIn(tier, (1, 2, 3), word)
+            self.assertIn(word, COOL_WORDS + SHORT_WORDS, word)
+
+    def test_popularity_score_order(self):
+        self.assertGreater(popularity_score("aura"),
+                           popularity_score("velvet"))
+        self.assertGreater(popularity_score("velvet"),
+                           popularity_score("lowk"))
+        self.assertEqual(popularity_score("cipher"), 0)
+        self.assertEqual(popularity_score("middd"), 0)
+
+    def test_scoring_tier_matches_dictionary(self):
+        for word in ("aura", "calm", "velvet", "lowk"):
+            self.assertEqual(scoring_popularity_tier(word),
+                             popularity_tier(word))
+
+    def test_top_popular_is_tier_1_first(self):
+        top = top_popular(20)
+        self.assertEqual(len(top), 20)
+        tiers = [popularity_tier(w) for w in top]
+        self.assertTrue(all(t == 1 for t in tiers))
 
 
 # --- scoring -----------------------------------------------------------------
@@ -372,6 +441,28 @@ class TestTrending(unittest.TestCase):
                             for i in ranked))
         self.assertNotIn("leftover", [i["word"] for i in ranked])
 
+    def test_ranking_popularity_first(self):
+        # tier 1 beats tier 2 even when the tier 2 word scores
+        # higher on coolness alone; tier 3 comes last.
+        ranked = rank_cool_words(["velvet", "calm", "lowk"])
+        words = [i["word"] for i in ranked]
+        self.assertEqual(words[0], "calm")
+        self.assertEqual(words[-1], "lowk")
+
+    def test_score_trends_only_popular_words(self):
+        results = [("hn", 1.0,
+                    ["cipher nebula quasar aura calm",
+                     "velvet chill enigma"])]
+        ranked = score_trends(results)
+        words = [i["word"] for i in ranked]
+        for obscure in ("cipher", "nebula", "quasar", "enigma"):
+            self.assertNotIn(obscure, words)
+        self.assertIn("aura", words)
+        self.assertIn("calm", words)
+        # most popular first: tier 1 words before tier 2.
+        tiers = [popularity_tier(w) for w in words]
+        self.assertEqual(tiers, sorted(tiers))
+
     def test_engine_offline_fallback(self):
         engine = TrendingEngine()
         ranked, live = _run(engine.get_trending(session=None, limit=10))
@@ -434,6 +525,28 @@ class TestEmbeds(unittest.TestCase):
         self.assertIn("lowk", text)
         self.assertIn("taken", text)
         self.assertIn("server settings", text)
+
+    def test_word_lines_show_popularity_tier(self):
+        lines = word_lines([{"word": "aura", "brand_score": 92},
+                            {"word": "velvet", "brand_score": 80}])
+        self.assertIn("popular", lines[0])
+        self.assertIn("well known", lines[1])
+        self.assertEqual(tier_label("aura"), "popular")
+        self.assertEqual(tier_label("velvet"), "well known")
+        self.assertEqual(tier_label("lowk"), "known")
+        self.assertEqual(tier_label("cipher"), "")
+
+    def test_live_board_top_five(self):
+        available = [{"word": w, "brand_score": 90}
+                     for w in ("aura", "calm", "night", "moon",
+                               "star", "smoke", "ghost", "drift")]
+        embed = build_live_board(available, {}, 1700000000, 1700003600)
+        self.assertIn("top available", embed.description)
+        self.assertIn("+3 more available", embed.description)
+        for word in ("aura", "calm", "night", "moon", "star"):
+            self.assertIn(f"`{word}`", embed.description)
+        for word in ("smoke", "ghost", "drift"):
+            self.assertNotIn(f"`{word}`", embed.description)
 
     def test_live_board_empty(self):
         embed = build_live_board([], {}, None, None)
@@ -792,8 +905,28 @@ class TestScanIntervals(unittest.TestCase):
 # --- v2.5: short 2-3 letter words -------------------------------------------
 
 class TestShortList(unittest.TestCase):
-    def test_at_least_300_words(self):
-        self.assertGreaterEqual(len(SHORT_WORDS), 300)
+    def test_size_in_popular_range(self):
+        # v2.6: pruned to only the most popular short words, 150-200.
+        self.assertGreaterEqual(len(SHORT_WORDS), 150)
+        self.assertLessEqual(len(SHORT_WORDS), 200)
+
+    def test_every_short_word_has_popularity_tier(self):
+        for word in SHORT_WORDS:
+            self.assertIn(popularity_tier(word), (1, 2, 3), word)
+
+    def test_no_obscure_fragments(self):
+        # nonsense 2-letter fragments pruned in v2.6.
+        for word in ("ba", "bi", "bu", "ca", "ce", "ci", "cu", "da",
+                     "de", "di", "du", "fa", "fe", "fi", "fo", "fu",
+                     "ga", "ge", "gi", "gu", "hu", "ja", "je", "ji",
+                     "jo", "ju", "ka", "ke", "ki", "ko", "ku", "la",
+                     "le", "li", "lu", "ma", "mi", "mo", "mu", "na",
+                     "ne", "ni", "nu", "pa", "pe", "po", "pu",
+                     "ra", "ri", "ro", "ru", "sa", "se", "si",
+                     "su", "ta", "te", "ti", "tu", "va", "ve", "vi",
+                     "vo", "vu", "wa", "wi", "wo", "wu", "ya", "yu",
+                     "za", "ze", "zi", "zo", "zu"):
+            self.assertNotIn(word, SHORT_WORDS, word)
 
     def test_all_2_or_3_letters(self):
         for word in SHORT_WORDS:
@@ -827,6 +960,12 @@ class TestShortList(unittest.TestCase):
     def test_count_short(self):
         self.assertEqual(count_short(), len(SHORT_WORDS))
         self.assertEqual(len(short_words()), len(SHORT_WORDS))
+
+    def test_short_ranking_popularity_first(self):
+        ranked = rank_short_words(["zen", "sun", "neo", "ax"])
+        words = [i["word"] for i in ranked]
+        self.assertIn(words[0], ("sun", "ax"))  # tier 1 first
+        self.assertIn(words[-1], ("zen", "neo"))  # tier 2 last
 
     def test_short_score(self):
         self.assertGreater(short_score("ace"), short_score("zzq"))

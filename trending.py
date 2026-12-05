@@ -38,7 +38,10 @@ from collections import Counter
 import aiohttp
 
 from dictionary import COOL_WORDS, TRENDING_SEED, all_words, is_real_word
-from scoring import cool_score, has_tripled_letter, is_pronounceable
+from scoring import (
+    cool_score, has_tripled_letter, is_pronounceable, popularity_score,
+    popularity_tier,
+)
 
 STOPWORDS = {
     "that", "with", "from", "this", "have", "will", "your", "about",
@@ -224,8 +227,12 @@ def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST)
     """
     counts = Counter()
     word_sources = {}
+    popular = set(COOL_WORDS)
     for name, weight, texts in source_results:
         for word, count in count_words(texts, lengths=lengths).items():
+            # v2.6: only words in the popular list ever surface.
+            if word not in popular:
+                continue
             counts[word] += count * weight
             word_sources.setdefault(word, set()).add(name)
 
@@ -249,9 +256,12 @@ def score_trends(source_results, lengths=DEFAULT_LENGTHS, seed_boost=SEED_BOOST)
             "trend_score": round(float(trend), 1),
             "brand_score": brand,
             "combined": combined,
+            "popularity": popularity_tier(word),
             "sources": sorted(word_sources.get(word, set())),
         })
-    ranked.sort(key=lambda r: (-r["combined"], r["word"]))
+    # v2.6: most popular first, then the combined score.
+    ranked.sort(key=lambda r: (-popularity_score(r["word"]),
+                               -r["combined"], r["word"]))
     return ranked
 
 
@@ -270,7 +280,7 @@ def offline_trending(limit=20, lengths=DEFAULT_LENGTHS):
     if len(ranked) < limit:
         pool = [w for w in all_words()
                 if len(w) in lengths and w not in seed]
-        pool.sort(key=lambda w: (-cool_score(w), w))
+        pool.sort(key=lambda w: (-popularity_score(w), -cool_score(w), w))
         for word in pool[: limit - len(ranked)]:
             brand = cool_score(word)
             ranked.append({
@@ -278,7 +288,8 @@ def offline_trending(limit=20, lengths=DEFAULT_LENGTHS):
                 "combined": round(0.4 * brand, 1),
                 "sources": ["dictionary"],
             })
-    ranked.sort(key=lambda r: -r["combined"])
+    ranked.sort(key=lambda r: (-popularity_score(r["word"]),
+                               -r["combined"]))
     return ranked[:limit]
 
 
@@ -325,8 +336,8 @@ def rotate_unique_list(words, seed):
 
 
 def rank_cool_words(words, limit=20):
-    """Rank cool words by cool score. Returns
-    [{word, uniqueness, brand_score, combined}, ...]."""
+    """Rank cool words by popularity first, then cool score. Returns
+    [{word, uniqueness, brand_score, combined, popularity}, ...]."""
     from scoring import uniqueness_score
     ranked = []
     for word in words:
@@ -338,9 +349,12 @@ def rank_cool_words(words, limit=20):
             "word": word,
             "uniqueness": unique,
             "brand_score": brand,
-            "combined": round(0.5 * unique + 0.5 * brand, 1),
+            "popularity": popularity_tier(word),
+            "combined": round(0.6 * popularity_score(word)
+                              + 0.4 * brand, 1),
         })
-    ranked.sort(key=lambda r: (-r["combined"], r["word"]))
+    ranked.sort(key=lambda r: (-popularity_score(r["word"]),
+                               -r["brand_score"], r["word"]))
     return ranked[:limit]
 
 
@@ -357,9 +371,11 @@ def rank_short_words(words, limit=20):
         ranked.append({
             "word": word,
             "brand_score": score,
+            "popularity": popularity_tier(word),
             "combined": float(score),
         })
-    ranked.sort(key=lambda r: (-r["combined"], r["word"]))
+    ranked.sort(key=lambda r: (-popularity_score(r["word"]),
+                               -r["combined"], r["word"]))
     return ranked[:limit]
 
 

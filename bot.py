@@ -11,18 +11,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""VanityWatch v2.5 — Discord vanity availability TRACKER. Not a sniper.
+"""VanityWatch v2.6 — Discord vanity availability TRACKER. Not a sniper.
 
-Cool, nonchalant 4, 5 and 6 letter words only. Nothing else.
-Plus short 2-3 letter words on demand (`!vanity short`).
+Only the most popular cool, nonchalant 4, 5 and 6 letter words.
+Plus popular short 2-3 letter words on demand (`!vanity short`).
 No hype, no emojis, no corny words. Clean, minimal, lowercase.
 
 What it does:
 - Checks if a vanity looks taken or available, using the public
   invite lookup (GET /api/v10/invites/<code>).
-- Finds cool trending 4-6 letter words and checks them live.
-- Checks the cool list (547 words) live, rotated so repeat runs
-  show different words, skipping anything checked in the last 24h.
+- Finds popular trending 4-6 letter words and checks them live.
+- Checks the popular cool list (268 words, most popular first)
+  live, rotated so repeat runs show different words, skipping
+  anything checked in the last 24h.
 - Watches up to 25 codes and alerts you when one flips to available.
 - Keeps one live board message in your alert channel and edits it
   in place on every scan, instead of spamming new messages.
@@ -451,7 +452,7 @@ async def _check_watchlist(session, alert=True):
 
 @bot.event
 async def on_ready():
-    print(f"vanitywatch v2.5 is online as {bot.user} (tracker only)")
+    print(f"vanitywatch v2.6 is online as {bot.user} (tracker only)")
     try:
         synced = await bot.tree.sync()
         print(f"synced {len(synced)} slash commands")
@@ -562,9 +563,10 @@ async def vanity_help(ctx):
         "`!vanity live` — post the live board here\n"
         "`!vanity stats` — checks, finds, last scan\n"
         "\n"
-        f"{count_cool()} cool words "
+        f"{count_cool()} popular cool words "
         f"({counts['4']} x 4, {counts['5']} x 5, {counts['6']} x 6), "
-        f"{count_short()} short words. "
+        f"{count_short()} popular short words. "
+        "only the most popular words — ranked most popular first. "
         "all lowercase.\n"
         "claim by hand: server settings > vanity url "
         "(level 3 boosted server).",
@@ -709,7 +711,7 @@ async def _run_trending(ctx, limit=20):
         lines.append(f"skipped {skipped} — max {MAX_CHECKS_PER_SCAN} per run.")
     if rate_limited:
         lines.append("stopped early — rate-limited by discord.")
-    colour = GREEN if available else BRONZE
+    colour = GREEN if available else BLACK
     await _send_paged(ctx, "trending", lines, colour=colour)
     await _update_live_board()
 
@@ -765,7 +767,7 @@ async def _run_cool(ctx, limit=20):
         lines.append(f"skipped {skipped} — max {MAX_CHECKS_PER_SCAN} per run.")
     if rate_limited:
         lines.append("stopped early — rate-limited by discord.")
-    colour = GREEN if available else BRONZE
+    colour = GREEN if available else BLACK
     await _send_paged(ctx, "cool", lines, colour=colour)
     await _update_live_board()
 
@@ -829,7 +831,7 @@ async def _run_short(ctx, limit=20):
         lines.append(f"skipped {skipped} — max {MAX_CHECKS_PER_SCAN} per run.")
     if rate_limited:
         lines.append("stopped early — rate-limited by discord.")
-    colour = GREEN if available else BRONZE
+    colour = GREEN if available else BLACK
     await _send_paged(ctx, "short", lines, colour=colour)
     await _update_live_board()
 

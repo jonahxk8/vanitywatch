@@ -1,8 +1,8 @@
-# vanitywatch v2.5 — discord vanity tracker
+# vanitywatch v2.6 — discord vanity tracker
 
 vanitywatch checks if a server vanity looks taken or available,
-finds cool 4-6 letter words, and tells you when a code you are
-watching frees up.
+finds the most popular cool 4-6 letter words, and tells you when
+a code you are watching frees up.
 
 tracker only. it never claims anything.
 
@@ -22,6 +22,30 @@ carries the apache header (`Copyright 2026 jonahxk8`).
 
 ---
 
+## what is new in v2.6
+
+- **only the most popular words.** every list was pruned down
+  to words a normal person would instantly recognise — 268 cool
+  words (was 547) and 195 short words (was 374). obscure, rare
+  and bookish words are gone: cipher, enigma, nebula, quasar,
+  pulsar, zenith, astral, and the whole tool/street clutter
+  list, plus the nonsense 2-letter fragments (ba, bi, ce, zu).
+  top words now: aura, calm, chill, night, moon, star, velvet,
+  ghost, drift, lunar, slate, smoke, quiet, still.
+- **popularity ranking.** every word has a popularity tier —
+  1 = everyday words everyone knows, 2 = common, 3 = known but
+  niche. available words are ranked most popular first, then by
+  cool score, and the tier shows in the output
+  (`` `aura` — popular · 92/100 ``). popularity is a curated
+  frequency tier, assigned by hand from common-english usage —
+  not live google data, not a paid corpus. trending only ever
+  returns words from the popular lists.
+- **better live board.** the top 5 available popular words sit
+  up front, then the watchlist, last updated, next scan.
+- **taken is grey now.** available is green, taken is neutral
+  grey/black — taken is normal, not an error. red is only for
+  real errors.
+
 ## what is new in v2.5
 
 - **set your own scan times.** `!vanity setscan 30m` sets the
@@ -39,6 +63,7 @@ carries the apache header (`Copyright 2026 jonahxk8`).
 - **short words.** `!vanity short` checks 2-3 letter codes
   live, available first. 374 real / pronounceable short words
   (ax, ox, ace, zen, neo, rex, max, jay, kai, lux, sky, ice).
+  (pruned to 195 in v2.6 — only the popular ones.)
   2-3 letter vanities are rare and mostly taken — the bot says
   so plainly. same limits as everything else: max 60 per run,
   1 check per ~2s, 24h dedup + rotation.
@@ -152,7 +177,7 @@ trending 1h).
 run `!vanity setup #channel` once. the bot posts one live board
 message in that channel and edits it in place on every scan:
 
-- available cool words right now
+- top 5 available popular words, up front
 - your watchlist and each code's last known status
 - last updated, next scan, watchlist re-check time,
   next watchlist scan
@@ -167,13 +192,19 @@ with `!vanity setscan` (see "scan times" above), which wins
 over the variables. the trending scan also
 re-checks your watchlist, so a flip is caught within the hour.
 
-## the cool list
+## the popular list
 
-547 words, 4-6 letters, in one list. no duplicates, no tripled
-letters, no hype words, no trademarks, no discord reserved words.
-every word is real, calm and lowkey — night, water, sky, stone,
-street, sound. ranked by cool score (sayable, spellable,
-short) — no hype boost.
+268 cool words (141 tier 1, 123 tier 2, 4 tier 3) and 195 short
+words, pruned in v2.6 to only the most popular ones. no
+duplicates, no tripled letters, no hype words, no trademarks,
+no discord reserved words. every word is real, calm and
+lowkey, and instantly recognisable — aura, calm, chill, night,
+moon, star, velvet, ghost, drift, lunar, slate, smoke, quiet,
+still. ranked most popular first, then by cool score
+(sayable, spellable, short) — no hype boost. popularity is a
+curated frequency tier (1 = everyday, 2 = common, 3 = known
+but niche), assigned by hand from common-english usage — not
+live google data, not a paid corpus.
 
 ## how the background checks work
 
@@ -200,9 +231,9 @@ not do it for you — that is the whole point.
 | `bot.py` | the bot: prefix + slash commands, views, live board |
 | `embeds.py` | embed style + paged view + live board builder |
 | `checker.py` | invite lookup, 200 / 404 / 429 handling, rate limiter |
-| `trending.py` | trending engine, 4-6 letters only |
-| `scoring.py` | cool score + short score, 0-100 |
-| `dictionary.py` | the 547-word cool list + 374-word short list |
+| `trending.py` | trending engine, 4-6 letters only, popular words only |
+| `scoring.py` | cool score + short score + popularity tier/score, 0-100 |
+| `dictionary.py` | the 268-word popular cool list + 195-word popular short list, with popularity tiers |
 | `data.py` | sqlite store + 24h dedup |
 | `data/vanity.db` | created on first run — watchlist + history live here |
 | `test_vanitywatch.py` | offline tests (mocked http, no live discord calls) |
@@ -215,15 +246,17 @@ not do it for you — that is the whole point.
 
 ## tests
 
-95 offline tests, all passing:
+109 offline tests, all passing:
 
 ```
 python test_vanitywatch.py
 ```
 
-they cover: cool list (400+ words, 4-6 letters, no dupes, no
-tripled letters, no corny words), short list (300+ words, 2-3
-letters, same rules), duration parsing, scan interval limits
+they cover: popular cool list (268 words, 4-6 letters, every
+word tier 1-3, no dupes, no tripled letters, no corny words, no
+obscure words), popular short list (195 words, 2-3 letters,
+same rules), popularity-first ranking, trending only returns
+popular words, live board top 5, duration parsing, scan interval limits
 + persistence + schedule output, trending extraction (4-6 only),
 cool + short scoring, checker mapping (200 = taken, 404 =
 available, 429 = rate-limited), rate limiter + cache, paged view
@@ -278,7 +311,7 @@ do it in this order: discord first, then github, then railway.
    - `DATA_DIR` = `data` (optional; set to `/data` if you add a
      railway volume so `vanity.db` survives redeploys)
 4. **deploy.** check the logs: you should see
-   `vanitywatch v2.5 is online as vanitywatch#...`.
+   `vanitywatch v2.6 is online as vanitywatch#...`.
 5. in your server, try `!vanity cool` and `/vanity stats`.
 6. run `!vanity setup #alerts` to get the live board.
 7. set your scan times: `!vanity setscan 30m`, then check with

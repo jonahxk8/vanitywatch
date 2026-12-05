@@ -65,6 +65,20 @@ def is_pronounceable(word):
     return True
 
 
+def popularity_tier(word):
+    """1, 2 or 3 for a known popular word, 0 for anything else."""
+    try:
+        from dictionary import POPULARITY
+        return POPULARITY.get((word or "").strip().lower(), 0)
+    except Exception:
+        return 0
+
+
+def popularity_score(word):
+    """0-100 from the popularity tier: 1=100, 2=70, 3=40, unknown=0."""
+    return {1: 100, 2: 70, 3: 40}.get(popularity_tier(word), 0)
+
+
 def has_tripled_letter(word):
     """True if any letter appears 3+ times in a row."""
     return bool(re.search(r"(.)\1\1", (word or "").lower()))

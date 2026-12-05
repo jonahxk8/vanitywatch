@@ -40,6 +40,16 @@ GREY = 0xA1A1A1
 
 CLAIM_LINE = "server settings > vanity url (level 3 boosted server)"
 FOOTER_BASE = "vanitywatch — tracker only, never claims"
+TIER_LABELS = {1: "popular", 2: "well known", 3: "known"}
+
+
+def tier_label(word):
+    """'popular' / 'well known' / 'known' for a word, '' if unknown."""
+    try:
+        from dictionary import popularity_tier
+        return TIER_LABELS.get(popularity_tier(word), "")
+    except Exception:
+        return ""
 
 
 def _now():
@@ -77,13 +87,19 @@ def make_embed(title, description="", colour=BRONZE, requested_by=None):
 
 
 def word_lines(items, show_score=True):
-    """Format ranked items as embed lines: `word` — score/100."""
+    """Format ranked items as embed lines, with the popularity tier:
+    `word` — popular · 92/100. Tier shown so the user can see
+    why a word is at the top."""
     lines = []
     for item in items:
         word = item.get("word", "")
         if show_score:
             score = item.get("brand_score", item.get("combined", ""))
-            lines.append(f"`{word}` — {score}/100")
+            label = tier_label(word)
+            if label:
+                lines.append(f"`{word}` — {label} · {score}/100")
+            else:
+                lines.append(f"`{word}` — {score}/100")
         else:
             lines.append(f"`{word}`")
     return lines
@@ -169,9 +185,18 @@ def build_live_board(available, watchlist, last_updated, next_scan,
     """
     lines = []
     if available:
-        lines.append("available now")
-        for item in available[:10]:
-            lines.append(f"`{item.get('word')}` — {item.get('brand_score', '')}/100")
+        # v2.6: top 5 available popular words, up front.
+        lines.append("top available")
+        for item in available[:5]:
+            word = item.get("word", "")
+            label = tier_label(word)
+            score = item.get("brand_score", "")
+            if label:
+                lines.append(f"`{word}` — {label} · {score}/100")
+            else:
+                lines.append(f"`{word}` — {score}/100")
+        if len(available) > 5:
+            lines.append(f"+{len(available) - 5} more available")
     else:
         lines.append("nothing available right now.")
     lines.append("")
