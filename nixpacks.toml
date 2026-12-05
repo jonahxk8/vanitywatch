@@ -1,8 +1,5 @@
-[phases.setup]
-nixPkgs = ["python312"]
-
-[phases.install]
-cmds = ["python -m pip install --upgrade pip", "pip install -r requirements.txt"]
-
+# Let Nixpacks' built-in Python provider handle setup + install.
+# It detects requirements.txt / runtime.txt and installs pip itself.
+# (A bare nixPkgs python312 has no pip module, which broke the build.)
 [start]
 cmd = "python bot.py"
