@@ -1,0 +1,10 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+test_vanitywatch.py
+.env
+data/*.db
+data/*.json
+.vscode/
